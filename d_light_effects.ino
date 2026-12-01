@@ -497,8 +497,17 @@ void HandleControlCmd(const char* s) {
     Serial.println(F("Attract"));
     return;
   }
-  if (intmon == 2 &&
-      (strcmp(s, "Exit") == 0 || strcmp(s, "Exit1") == 0 || strcmp(s, "Exit2") == 0)) {
+  if (strcmp(s, "Exit") == 0 || strcmp(s, "Exit1") == 0 || strcmp(s, "Exit2") == 0) {
+    // ACK a repeated exit too: the first Attract reply may have been lost.
+    // Never replay audio/reset state on a retry, or interrupt an active game.
+    if (intmon == 1) {
+      Serial.println(F("Attract"));
+      return;
+    }
+    if (intmon != 2) return;
+    // A held name-entry skip must not start another game on the next loop.
+    serviceExitWaitStartRelease =
+        (SimDigitalRead(startButton) == LOW) ? HIGH : LOW;
     if (strcmp(s, "Exit1") == 0) wTrig.trackPlayPoly(TRK_HISCORE_SKIP);
     if (strcmp(s, "Exit2") == 0) wTrig.trackPlayPoly(TRK_ADDSCORE);
     // A kulso resetvonal nem megbizhato minden gepen: a protokoll-kilepes

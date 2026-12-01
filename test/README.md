@@ -101,3 +101,18 @@ gepen lehet veglegesen igazolni.
 - `watch.py` - soros-figyelő, kanonikus eseménysort ír
 - `flash_sim.sh` - padi SIM-flash; a `SIM_MODE` es `SIM_BUILD_CONFIRMED`
   build flageket egyutt adja at, a forrast nem modositja
+
+## Fresh trough evidence for drain and multiball end
+
+Run `python test/run_trough_runtime.py` (GCC, Clang or Visual Studio 2022
+Community). It compiles the actual firmware trough functions and decision
+conditions with deterministic ADC/time inputs. Cases cover A4 recovering
+before a drain, short spikes, two-ball multiball with only A4 falsely low,
+real final returns, simultaneous returns, sample gaps and stale multiball
+end evidence. The old one-second sampling gate reproduces a false drain.
+
+Gameplay now samples the trough on every MIV pass. Pending sensor changes,
+samples older than 150 ms and interrupted confirmation windows cannot
+justify a drain or multiball end. Sensor logging remains observer-only.
+A sustained false signal identical to a real occupied sensor still needs
+hardware/log diagnosis; this change does not claim to distinguish those.

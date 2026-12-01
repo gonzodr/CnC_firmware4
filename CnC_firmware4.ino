@@ -1460,6 +1460,19 @@ void SampleTroughSensors(unsigned long now, boolean updateFilter) {
   }
   if (updateFilter == LOW) return;
 
+  // A pause cannot count as continuously observed presence. Keep the
+  // trusted inventory, but restart the physical/drain confirmation window.
+  if (troughSensorInitialized[0] == HIGH &&
+      now - troughSensorLastSampleAt[0] > TROUGH_SENSOR_MAX_SAMPLE_GAP_MS) {
+    troughCountCandidate = 255;
+    troughCountCandidateReads = 0;
+    troughCountCandidateSince = 0;
+    troughObservedConfirmed = LOW;
+    troughTrustedMatchSince = 0;
+    bisFiveReads = 0;
+    bisFiveSince = 0;
+    bisBelowFiveSince = 0;
+  }
   troughStableMask = 0;
   for (uint8_t i = 0; i < TROUGH_BALL_COUNT; i++) {
     if (FilterTroughPresence(i, rawValues[i], now)) {
@@ -1541,22 +1554,36 @@ void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
   SetTroughFault(3, now);
 }
 
+boolean TroughSensorsSettled(unsigned long now) {
+  for (uint8_t i = 0; i < TROUGH_BALL_COUNT; i++) {
+    // A recovering input invalidates the old mask immediately. Do not wait
+    // for the debounce to finish before cancelling a pending drain.
+    if (troughSensorInitialized[i] == LOW ||
+        troughSensorCandidateReads[i] != 0 ||
+        now - troughSensorLastSampleAt[i] > TROUGH_SENSOR_MAX_SAMPLE_GAP_MS) return false;
+  }
+  return true;
+}
+
 boolean TroughTrustedPhysicalMatch() {
   return trustedTroughInitialized == HIGH && troughObservedValid == HIGH &&
-         troughObservedConfirmed == HIGH && troughObservedCount == BIS;
+         troughObservedConfirmed == HIGH && troughObservedCount == BIS &&
+         TroughSensorsSettled(millis());
 }
 
 void UpdateTrustedTroughFromStableMask(unsigned long now) {
   uint8_t observed = 0;
   troughObservedValid = DecodeTroughStableMask(troughStableMask, &observed);
   troughObservedCount = observed;
-  if (troughObservedValid == LOW) {
+  if (troughObservedValid == LOW || !TroughSensorsSettled(now)) {
     troughObservedConfirmed = LOW;
     troughCountCandidate = 255;
     troughCountCandidateReads = 0;
     troughCountCandidateSince = 0;
     troughTrustedMatchSince = 0;
-    SetTroughFault(1, now); // fizikailag lehetetlen, lyukas tarminta
+    if (troughObservedValid == LOW) {
+      SetTroughFault(1, now); // physically impossible, noncontiguous pattern
+    }
     bisFiveReads = 0;
     bisFiveSince = 0;
     bisBelowFiveSince = 0;
@@ -1841,7 +1868,8 @@ void Ballhandler() {
     if (!MayhemOwnsGameLifecycle() && ballsaversw == LOW && shoot == 0 && firstplay == LOW) {
       if (BIS == 5 && bisFiveReads >= BALL_DRAIN_CONFIRM_READS &&
           millis() - bisFiveSince >= BALL_DRAIN_CONFIRM_MS &&
-          ballDrainArmed == HIGH) {
+          ballDrainArmed == HIGH && TroughTrustedPhysicalMatch() &&
+          !BallDrainTemporarilyBlocked()) {
       // A drain elfogadasa lezarta az elozo adagolast/golyot. Az uj golyo
       // csak egy friss, tarbol-kilepett (<5) allapot utan lehessen drain.
       troughMeasurementInhibited = LOW;
@@ -2081,7 +2109,9 @@ void MIV(boolean m) {
     // kiadas elotti, tele tar allapotabol induljon a debounce.
     ResetTroughSensorFilters();
   }
-  if (BallReadState == HIGH || m == HIGH) {
+  // Sample on every gameplay pass. The old one-second on/off gate left
+  // an accepted full-trough mask live throughout an entire blind second.
+  {
     const unsigned long now = millis();
     SampleTroughSensors(now, HIGH);
     UpdateTrustedTroughFromStableMask(now);
@@ -2158,7 +2188,8 @@ void Ballsave() {
 void Multiball() {
   // BIS >= 4: ha ket golyo egy mintaveteli ablakban (1s) folyik le, a BIS 3-rol
   // egybol 5-re ugrik es a == 4 sosem teljesulne -> a multiball beragadna!
-  if (multiball != 0 && ballsaversw == LOW && BIS >= 4) {
+  if (multiball != 0 && ballsaversw == LOW && BIS >= 4 &&
+      TroughTrustedPhysicalMatch() && !BallDrainTemporarilyBlocked()) {
     if (multiball == 1) {
       wTrig.trackPause(TRK_MUS_STRAWBERRY2);
       wTrig.trackLoop(TRK_MUS_STRAWBERRY2, 0);
