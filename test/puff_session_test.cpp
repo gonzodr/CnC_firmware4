@@ -47,6 +47,11 @@ int ufoshoot, ufoInactivesw, initlight;
 unsigned long ufoInactiveTimer;
 void StopLightTest() {} void RestorePartyShotsForPlayer() {} void Initlights() {}
 void EnsureBallSave(unsigned long) { ballsaversw = HIGH; }
+// Standalone sessions must never call the physical eject helper.
+boolean ufoCoilPulseActive = LOW;
+void StartUfoCoilPulse() { digitalWrite(ufoCoil, HIGH); }
+void StopUfoCoilPulse() { digitalWrite(ufoCoil, LOW); }
+void UpdateUfoCoilPulse() {}
 int AnalogSensorReadStable(int) { return 1000; }
 void AddAwardedScore(unsigned long amount, int) { score[player] += amount; }
 void Score(unsigned long amount, int) { score[player] += amount * 2; }

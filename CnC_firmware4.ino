@@ -37,6 +37,7 @@
 #include <Wire.h>             // For send data to Servo UNO
 #include "wavTrigger.h"       // Repo-local, fix Serial1 backend (TX1=18, RX1=19)
 #include "effect_data.h"      // fenyeffekt-adat-tablak (kulon fajlban)
+#include "ufo_eject_guard.h"  // kidobas utani szenzor-retesz
 
 //////////////////////////////////////////////////////////////////////
 // !!! PROBAPADI SZIMULATOR MOD (f_sim_mode.ino) !!!
@@ -839,6 +840,7 @@ boolean ufoRejectSirenStarted = LOW;
 boolean ufoCoilPulseActive = LOW;
 unsigned long ufoCoilPulseStartedAt = 0;
 const unsigned long UFO_COIL_PULSE_MS = 50UL;
+UfoEjectGuard ufoEjectGuard;
 // Integers
 int ufoanalog = 0;
 int ufoMinus = 0; // pontlopasnal (lottery 8): a kirabolt jatekos sorszama
@@ -1218,6 +1220,7 @@ void loop() {
   AnalogTestPoll();  // analog teszt-stream a szerviz menunek (h_analog_test.ino)
   PollControlSerial(); // Highscore Exit es LT/MG parancsok kozos sorparserben.
   SensorTelemetryPoll(); // kapcsolhato 10 Hz-es nyers tar/UFO diagnosztika
+  ServiceSwitchLog();    // kapcsolhato, el-vezerelt digitalis bemenet-naplo
   ServiceWeedMeter(); // Legfeljebb 25 ms-os I2C probalkozas a jateklogika elott.
 
   if (intmon != 0) { // 1 = attract, 2 = hiscore/nevbevitel, 3 = player select
@@ -2543,6 +2546,7 @@ void DisableGameplayCoilsForService() {
 // allapotot torlunk, amely egy uj jatekba jutalmat, modot vagy kigyujtott
 // progresszt vihetne at. A szerviz/drain sajat valtozoit ez nem erinti.
 void ResetAbortedGameplayState() {
+  ResetMayhemForService();
   extraball = 0;
   summaryWaitActive = LOW;
   summaryWaitStartedAt = 0;
@@ -2567,6 +2571,8 @@ void ResetAbortedGameplayState() {
   ufoWheelResultVoicePlayed = LOW;
   spaceCokeAudioPending = LOW;
   StopUfoCoilPulse();
+  ufoEjectGuard.reset();
+  ufoDetectStartedAt = 0;
   ufosw = LOW;
   ufoshoot = 0;
   spinnersw = 0;
@@ -3352,6 +3358,9 @@ unsigned long JackpotScorePoints(unsigned long basePoints) {
 }
 
 void PlayJackpotFeedback(unsigned long basePoints, uint8_t lightEffectId) {
+  // Final Mayhem hit has its own exact 2x award and presentation.
+  if (MayhemOwnsGameLifecycle() &&
+      (!MayhemJackpotsEnabled() || MayhemFinalJackpotNext())) return;
   // A modszam nem azonositja a pontot: a ket hid jackpot-tablaja elter.
   // A GUI pontosan a ScoreJackpot() altal jovairt osszeghez valaszt videot.
   unsigned long points = JackpotScorePoints(basePoints);
@@ -3382,6 +3391,8 @@ void PlayJackpotFeedback(unsigned long basePoints, uint8_t lightEffectId) {
 }
 
 void AddAwardedScore(unsigned long scr, unsigned long bns) {
+  // A timed-out/completed attempt must not earn more from returning balls.
+  if (MayhemOwnsGameLifecycle() && !MayhemScoringEnabled()) return;
   // Mar vegleges pontosszeg: itt sem szorzot, sem jackpot-emelest nem adunk.
   const uint8_t owner = ScoreOwner();
   bonus = bonus + bns;
@@ -3402,8 +3413,11 @@ void Score(unsigned long scr, unsigned long bns) {
 }
 
 void ScoreJackpot(unsigned long scr, unsigned long bns) {
-  AddAwardedScore(JackpotScorePoints(scr), bns);
-  MayhemJackpotCollected();
+  if (MayhemOwnsGameLifecycle() && !MayhemJackpotsEnabled()) return;
+  unsigned long points = JackpotScorePoints(scr);
+  if (MayhemFinalJackpotNext()) points *= 2UL;
+  AddAwardedScore(points, bns);
+  MayhemJackpotCollected(points);
 }
 
 uint8_t ScoreOwner() {
@@ -3455,6 +3469,7 @@ void StartUfoCoilPulse() {
   if (ufoCoilPulseActive == HIGH) return;
   ufoCoilPulseActive = HIGH;
   ufoCoilPulseStartedAt = millis();
+  ufoEjectGuard.begin(ufoCoilPulseStartedAt);
   digitalWrite(ufoCoil, HIGH);
 }
 
@@ -3463,6 +3478,8 @@ void UpdateUfoCoilPulse() {
   if (millis() - ufoCoilPulseStartedAt < UFO_COIL_PULSE_MS) return;
   digitalWrite(ufoCoil, LOW);
   ufoCoilPulseActive = LOW;
+  // A teljes 3 mp-es piheno a tekercs kikapcsolasatol szamit.
+  ufoEjectGuard.begin(millis());
 }
 
 void StopUfoCoilPulse() {
@@ -5286,9 +5303,11 @@ boolean StartWeedMultiball(uint8_t level, uint8_t context) {
     Score(mbScr[lvl], mbBns[lvl]);
   }
 
-  BIP = lvl + 2;
-  Serial.print("Multiball");
-  Serial.println(lvl + 1); // Multiball1..Multiball4
+  if (context != WEED_MB_FROM_CHALLENGE) {
+    BIP = lvl + 2;
+    Serial.print("Multiball");
+    Serial.println(lvl + 1); // Multiball1..Multiball4
+  }
   delay(20);
   multiball = lvl + 1;
   StartMultiballBallSave();
@@ -5612,8 +5631,8 @@ void ResumeUfoLotteryAudio() {
 }
 
 void UFOO() {
-  unsigned long now = millis();
   UpdateUfoCoilPulse();
+  unsigned long now = millis();
   UpdateSpaceCokeAudioCue();
   if (ufoWheelWaiting) {
     UpdateUfoWheelPresentation();
@@ -5624,12 +5643,14 @@ void UFOO() {
   }
 
   // Csak addig merunk, amig egy uj golyot keresunk. Stabil talalat utan az
-  // ufoshoot/minigame allapot reteszeli az esemenyt; ujra csak a kidobasnal
-  // kell ranezni a szenzorra, hogy a golyo tenyleg elhagyta-e a VUK-ot.
+  // ufoshoot/minigame allapot reteszeli az esemenyt. Kidobas utan 3 mp
+  // piheno ES stabilan ures szenzor kell, mielott uj golyot elfogadunk.
   boolean stableBallPresent = false;
   if (ufoInactivesw == 0 && ufoshoot == 0) {
     ufoanalog = AnalogSensorReadStable(PIN_A5);
-    if (MunchiesWaitingForUfoClear()) {
+    const boolean ejectBlocked = ufoEjectGuard.blocks(
+        ufoanalog, analogThreshold[5], now);
+    if (ufoCoilPulseActive == HIGH || ejectBlocked || MunchiesWaitingForUfoClear()) {
       // A kidobas utan csak a felengedesre varunk. Uj golyot addig nem
       // fogadunk el, es a 40 ADC-egyseges hiszterezis kiszuri a hataron
       // billego mintakat.
@@ -5717,7 +5738,12 @@ void UFOO() {
     }
 
     ufoshoottimer = millis();
-    ufoshoottimer2 = millis();
+    ufoshoottimer2 = ufoshoottimer;
+    // A fenti ADC/hang/feny munka kozben millis() lephetett. A belepeskor
+    // elmentett now nem vonhato ki az ujabb timerbol: unsigned alulcsordulas
+    // azonnali kidobast es azonnali ujraelesitest okozott. Uj ciklusbol
+    // folytatjuk, igy minden idoziteshez mar friss now tartozik.
+    return;
   }
 
   // A ket rovid "nincs weed" valasz elobb kap egy 1,5 masodperces
@@ -6300,7 +6326,6 @@ void BridgeCommon(uint8_t swPin, boolean* swFlag, unsigned long* swT,
         Score(jpScr[multiball], jpBns[multiball]);
       }
       else {
-        ScoreJackpot(jpScr[multiball], jpBns[multiball]);
         // Csak a nagyhid nyitja meg a loop-ablakot, es csak multiballban.
         if (armsLoopCombo) highLoopArmT = millis();
       }
@@ -6315,6 +6340,8 @@ void BridgeCommon(uint8_t swPin, boolean* swFlag, unsigned long* swT,
       else {
         PlayJackpotFeedback(jpScr[multiball], 19); // Bridge Jackpot
       }
+      // Feedback observes the PRE-award Mayhem count, as on the loop.
+      if (multiball != 0) ScoreJackpot(jpScr[multiball], jpBns[multiball]);
       delay(20);
     }
 

@@ -11,3 +11,17 @@ __pycache__/
 
 # Az effect_data.h generalt (a Light Editor irja) - a .bak csak helyi mentes
 effect_data.h.bak
+
+# Local firmware build outputs and recovery/backup copies (keep on disk).
+/build-*/
+/backups/
+/effect_data_raw.h
+/servo_uno/*.zip
+/servo_uno/build-*/
+/servo_uno/recovery_work_*/
+
+# Native regression-test build outputs.
+*.obj
+*.exe
+*.pdb
+*.ilk

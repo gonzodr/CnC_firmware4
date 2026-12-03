@@ -464,12 +464,24 @@ boolean controlOverflow = LOW;
 unsigned long controlLastByteAt = 0;
 
 void HandleControlCmd(const char* s) {
+  if (strncmp(s, "MAYHEM_DONE,", 12) == 0) {
+    HandleMayhemDone(s);
+    return;
+  }
   if (strcmp(s, "SENSOR_LOG,START") == 0) {
     StartSensorTelemetry();
     return;
   }
   if (strcmp(s, "SENSOR_LOG,STOP") == 0) {
     StopSensorTelemetry();
+    return;
+  }
+  if (strcmp(s, "SWITCH_LOG,START") == 0) {
+    StartSwitchLog();
+    return;
+  }
+  if (strcmp(s, "SWITCH_LOG,STOP") == 0) {
+    StopSwitchLog();
     return;
   }
   if (strncmp(s, "SUMMARY_DONE,", 13) == 0) {

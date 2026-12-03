@@ -90,6 +90,55 @@ Forrasszintu ellenorzes: `python -m unittest discover -s test -p test_jackpot_li
 
 ## Fájlok
 
+### Folyamatos Multiball Mayhem (2026-10-04)
+
+Negy szint: Acapulco / Michoacan / Thai Stick / Labrador, 2 / 3 / 4 / 5
+celgolyoval. Szintenkent 180 s es 3 / 4 / 5 / 6 jackpot. Az utolso
+kotelezo jackpot az adott talalat vegleges normal ertekenek pontosan 2x-ese.
+Sikerre nincs karleallitas vagy teljes tarra varakozas: Mayhem Jackpot
+jelzes -> kovetkezo multiball intro (meglevo video, zene, feny) -> a
+trusted BIS alapjan felpotlas az uj BIP celra. Az uj ora csak az intro
+utan indul. Az atvezetes alatti jackpot-lovesek nem fizetnek es nem
+szamitanak a kovetkezo szintbe; a karok es a korabbi golyocel aktiv marad.
+Idotullepesre a jatekos probaja veget er. A negyedik szint sikere kulon
+gyozelmi jelzest kap. Csak ezeknel jon drain es stabil teljes-tar ellenorzes.
+
+Firmware -> GUI: `MAYHEM_TRANSITION,sid,INTRO|JACKPOT|VICTORY,player,stage,points`.
+GUI -> firmware: `MAYHEM_DONE,sid`; firmware -> GUI: `MAYHEM_ACK,sid`.
+Ismetelt uzenet nem inditja ujra a videot, nem valt masodik szintet es
+nem ad plusz golyot. Kapcsolathibara a firmware 15 s intro / 6 s unneples
+utan tovabblep. A GUI ideiglenesen 3 s szoveges jackpot/gyozelem jelzest
+mutat; a sajat Mayhem Jackpot-video, fenyeffekt es bemondas meg TODO.
+A drain uzenet uj alakja: `MAYHEM_STAGE_END,stage,jackpots,0,WIN|TIMEOUT`.
+
+Forras-integracio: `python -B -m unittest discover -s test -p test_mayhem_mode.py`.
+Tenyleges koordinator: `g++ -std=c++11 test/mayhem_lifecycle_test.cpp -o /tmp/mayhem-test`
+es `/tmp/mayhem-test` (Windows/MSVC: `cl /EHsc test/mayhem_lifecycle_test.cpp`).
+GUI: a GUI-repo sajat Python kornyezetevel `python -B -m unittest discover -s tests`.
+Vason ellenorizendo: siker alatt vegig elnek a karok; a 3 -> 4 atmenet
+csak a hianyzo golyokat adja ki; drain/intro alatti szenzorzaj nem indit
+extra adagolast; idotullepes utan nincs uj szint vagy golyovisszapotlas.
+
+### UFO-kidobas ujraelesitesi regresszio (2026-10-04)
+
+A kidobas egyetlen 50 ms-os impulzus. A tekercs kikapcsolasatol 3000 ms-ig
+nem fogadunk el uj UFO-talalatot; utana a szenzornak legalabb 150 ms-ig
+folyamatosan uresnek kell lennie (kuszob + 40 ADC hiszterezis). Ha a golyo
+bent marad, a normal UFO-logika nem kezdi ujra a jutalom/kidobas ciklust.
+A Munchies kulon, egyszeri retry-a tovabbra is megmarad, de ugyanazt az
+egyszeri impulzus-helpert hasznalja es ujrainditja az ujraelesitesi vedelmet.
+
+Az uj UFO-talalat idozitoi kozos millis() mintat kapnak, majd a rutin
+visszater: nem hasonlitunk regi `now` mintat frissebb timerhez. Igy a
+32 bites unsigned alulcsordulas nem ugorhatja at a VUK varakozasi idejet.
+
+Forras-integracio: `python -B -m unittest discover -s test -p test_ufo_eject_guard.py`.
+Tenyleges guard viselkedes: `g++ -std=c++11 test/ufo_eject_guard_test.cpp -o /tmp/ufo-guard-test`
+majd `/tmp/ufo-guard-test` (Windows/MSVC: `cl /EHsc test/ufo_eject_guard_test.cpp`).
+Ez lefedi a 3 mp-es pihenot, a stabil ures jelet, pergést, hiszterezist,
+millis() atfordulast, nullas idobelyeget, retry-t es resetet. A tekercs
+valodi mozgasat es a tap viselkedeset tovabbra is a gepen kell tesztelni.
+
 Highscore/I2C regresszio: `python -m unittest discover -s test -p test_highscore_serial_i2c.py`.
 A GUI `Exit1\n` parancsat most a kozos parser kezeli highscore modban is.
 A Wire timeout 25 ms, a servo-meter legfeljebb haromszor probalkozik,
@@ -101,6 +150,24 @@ gepen lehet veglegesen igazolni.
 - `watch.py` - soros-figyelő, kanonikus eseménysort ír
 - `flash_sim.sh` - padi SIM-flash; a `SIM_MODE` es `SIM_BUILD_CONFIRMED`
   build flageket egyutt adja at, a forrast nem modositja
+
+
+### Digital switch logger
+
+`SWITCH_LOG,START` reports the initial state of all 34 digital inputs as
+`SWITCH_LOG,STARTED,<pin>:<0|1>,...`. Subsequent observed changes produce
+`SW,<pin>,<0|1>,<millis>`. `SWITCH_LOG,STOP` stops the stream and reports
+`SWITCH_LOG,STOPPED`. Values are electrical levels (0 means closed for
+the active-low cabinet switches). Idle inputs produce no traffic.
+
+This logger polls from the main loop, at most once every 5 ms. It is not
+an interrupt recorder or a debounce filter: short pulses between scans
+can be missed, and observed switch bounce can appear in the log.
+
+Runtime test: `g++ -std=c++11 test/switch_log_test.cpp -o /tmp/switch-log-test`
+then `/tmp/switch-log-test` (Windows/MSVC: `cl /EHsc test/switch_log_test.cpp`).
+It covers the initial snapshot, physical pin IDs, both transition edges,
+minimum scan interval, idle traffic and stop/restart behavior.
 
 ## Fresh trough evidence for drain and multiball end
 

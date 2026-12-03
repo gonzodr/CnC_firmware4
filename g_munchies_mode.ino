@@ -48,6 +48,7 @@ unsigned long munchiesEjectAt = 0;
 unsigned long munchiesLightAt = 0;
 unsigned long munchiesPausedAt = 0;
 boolean munchiesWaitForUfoClear = false;
+boolean munchiesEjectRetryStarted = false;
 uint8_t munchiesStartContext = MUNCHIES_FROM_VUK;
 
 const unsigned long MG_READY_TIMEOUT_MS = 3000UL;
@@ -72,6 +73,7 @@ void AbortMunchiesForService() {
   munchiesLight = MG_LIGHT_IDLE;
   munchiesWaitForUfoClear = false;
   munchiesStartContext = MUNCHIES_FROM_VUK;
+  StopUfoCoilPulse();
   digitalWrite(ufoCoil, LOW);
 }
 
@@ -176,9 +178,10 @@ void BeginMunchiesEject() {
 
   munchiesMode = MG_EJECTING;
   munchiesEjectAt = now;
+  munchiesEjectRetryStarted = false;
   digitalWrite(leftFlipperBat, LOW);
   digitalWrite(rightFlipperBat, LOW);
-  digitalWrite(ufoCoil, HIGH);
+  StartUfoCoilPulse();
   wTrig.trackResume(TRK_THEME);
 }
 
@@ -306,6 +309,7 @@ void HandleMunchiesCommand(const char* command) {
 }
 
 void MunchiesUpdate() {
+  UpdateUfoCoilPulse();
   unsigned long now = millis();
   digitalWrite(leftFlipperBat, LOW);
   digitalWrite(rightFlipperBat, LOW);
@@ -348,16 +352,19 @@ void MunchiesUpdate() {
   }
 
   if (munchiesMode == MG_EJECTING) {
-    if (now - munchiesEjectAt >= 50UL) digitalWrite(ufoCoil, LOW);
     // Ha az elso loket utan meg mindig bent ul a golyo, egyetlen masodik,
     // ugyanugy tekercsor altal vedett 50 ms-os impulzust kap.
-    if (now - munchiesEjectAt >= 900UL && now - munchiesEjectAt < 950UL) {
-      digitalWrite(ufoCoil, HIGH);
+    // A kozos helper egy impulzust indit, nem LOW->HIGH-t minden ciklusban.
+    if (!munchiesEjectRetryStarted && now - munchiesEjectAt >= 900UL
+        && now - munchiesEjectAt < 950UL) {
+      munchiesEjectRetryStarted = true;
+      StartUfoCoilPulse();
     }
-    if (now - munchiesEjectAt >= 950UL) digitalWrite(ufoCoil, LOW);
     if (now - munchiesEjectAt >= 650UL) {
+      if (ufoCoilPulseActive == HIGH) return; // ne vagjuk rovidre a retry impulzust
       int sensor = AnalogSensorReadStable(PIN_A5);
       if (sensor < MunchiesUfoReleaseThreshold() && now - munchiesEjectAt < 1500UL) return;
+      StopUfoCoilPulse();
       digitalWrite(ufoCoil, LOW);
       munchiesMode = MG_IDLE;
       munchiesLight = MG_LIGHT_IDLE;
