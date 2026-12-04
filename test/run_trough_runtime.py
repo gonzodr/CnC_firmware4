@@ -74,6 +74,11 @@ struct SerialStub {
   template<class T> void print(T) {}
   template<class T> void println(T) {}
 } Serial;
+// A kuszob itt SZANDEKOSAN 100, nem a firmware mai alapertek (30): ez a
+// blokk a 2026-12-03/04-i hibat reprodukalja ugy, AHOGY TORTENT. Az akkori
+// 90/100-as kuszob mellett a rogzitett 57-es A4 szint meg golyonak latszott;
+// 30-nal (hiszterezis 12, tehat <=18 kell) mar nem tudna occupancy-t csinalni.
+// Ha ezt a szamot atirjak, nem ugyanazt a hibat teszteli tovabb.
 uint16_t analogThreshold[6]={100,100,100,100,100,100};
 constexpr int PIN_A0=0,PIN_A1=1,PIN_A2=2,PIN_A3=3,PIN_A4=4;
 int AnalogSensorReadStable(int pin) { return adc[pin]; }

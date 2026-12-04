@@ -267,3 +267,43 @@ painting is the first statement in `setup()`, that it runs with interrupts
 disabled (an ISR saves its context below the stack pointer, right into the
 band being overwritten), that it stays clear of the live stack, and that the
 watchdog is actually called from `setup()`, `loop()` and the parser.
+
+## Ball sensor thresholds live in EEPROM, not in the source
+
+`ANALOG_DEFAULT_BALLSTACK` (30) and `ANALOG_DEFAULT_VUK` (100) are only the
+fallback used when the Arduino's EEPROM holds no valid record. The service
+menu writes the live values, the firmware reads them at boot, and the stored
+record overrides the constants - so editing a default alone changes nothing
+on a machine that has ever been tuned. `AnalogThresholdsLoad()` therefore
+converts an old v1 record once (2026-12-04): the five ballstack sensors move
+to the new default, the VUK keeps its tuned value, and the result is saved as
+v2 so the conversion never runs again. A v2 record is read untouched, so the
+service menu keeps full control afterwards.
+
+Why 30 and not the previous 90, measured from the cabinet's own sensor logs
+(13 860 samples, 2026-12-03/04):
+
+| ADC band | samples | meaning |
+|---|---|---|
+| 0-3 | 12 095 | ball present |
+| 4-29 | 13 | transition |
+| 30-89 | 48 | transition |
+| 90-99 | 0 | - |
+| 100+ | 1 704 | empty (typically 160-380) |
+
+A real ball reads 0-3 and an empty slot 160-380, so only 0.44% of samples
+fall anywhere near either candidate threshold. 30 sits in the middle of that
+gap; 90 sat at the top edge of the transition band. With
+`TROUGH_SENSOR_HYSTERESIS` at 12 the effective rule becomes `<= 18` to claim
+occupancy and `>= 42` to release it, both far from the real clusters. This is
+also what made the recorded fault possible: at 90 the logged A4 level of 57
+still looked like a returning ball (57 <= 78), which is the phantom save that
+`run_trough_runtime.py` reproduces. At 30 that reading cannot create
+occupancy at all. Note 13 is the practical floor for any threshold - below it
+the hysteresis lower bound clamps to 0 and only an exact 0 reading counts.
+
+`python test/run_analog_thresholds.py` (GCC, Clang or Visual Studio 2022
+Community) compiles the real loader against a simulated EEPROM: blank EEPROM,
+the v1 conversion with the VUK carried over, idempotence after conversion, a
+corrupt checksum, a changed sensor count, a tuned v2 record that must not be
+flattened, and out-of-range stored values.

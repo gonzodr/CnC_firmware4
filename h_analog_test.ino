@@ -44,21 +44,36 @@ static const AnalogSensor ANALOG_SENSORS[] = {
 #define ANALOG_SENSOR_COUNT (sizeof(ANALOG_SENSORS) / sizeof(ANALOG_SENSORS[0]))
 
 // Az elso ot szenzor a golyotarolo (ball1..ball5), a hatodik az UFO/VUK.
-#define ANALOG_DEFAULT_THRESHOLD 100   // a korabbi, bedrotozott ertek
+// A VUK indexere a tobbi modul is igy hivatkozik: analogThreshold[5].
+#define ANALOG_VUK_INDEX 5
+
+// Alapertekek, ha az EEPROM-ban nincs ervenyes rekord. A golyotarolo
+// infra-szenzorainak alapja 30; a VUK megtartja a korabbi, bedrotozott
+// 100-at, mert annak a hangolasat nem kertek valtozni.
+#define ANALOG_DEFAULT_BALLSTACK  30
+#define ANALOG_DEFAULT_VUK       100
+
+// Fuggveny es nem const tomb: az AVR-en egy const tomb RAM-ot foglalna,
+// abbol pedig eppen nincs sok (lasd l_ram_watch.ino).
+static uint16_t AnalogDefaultThreshold(uint8_t index) {
+  return (index == ANALOG_VUK_INDEX) ? ANALOG_DEFAULT_VUK
+                                     : ANALOG_DEFAULT_BALLSTACK;
+}
 
 uint16_t analogThreshold[ANALOG_SENSOR_COUNT];
 
 // --- EEPROM ------------------------------------------------------------
 // Elrendezes a 0. cimtol:
 //   0: 'C'  1: 'T'      magic
-//   2: verzio (1)
+//   2: verzio (2; az 1-es rekordot egyszer atalakitjuk)
 //   3: szenzorszam
 //   4..: uint16 kuszob (little endian) szenzoronkent
 //   utolso: checksum (az elozo byte-ok osszege, 8 biten)
 #define AT_EE_ADDR      0
 #define AT_EE_MAGIC0    'C'
 #define AT_EE_MAGIC1    'T'
-#define AT_EE_VERSION   1
+#define AT_EE_VERSION   2
+#define AT_EE_VERSION_LEGACY 1   // a 90-es kuszoboket tartalmazo rekord
 #define AT_EE_HEADER    4
 #define AT_EE_SIZE      (AT_EE_HEADER + 2 * ANALOG_SENSOR_COUNT + 1)
 
@@ -80,23 +95,51 @@ void AnalogThresholdsSave() {
   EEPROM.update(AT_EE_ADDR + AT_EE_SIZE - 1, AnalogEepromChecksum());
 }
 
-// Bootkor hivjuk. Ha az EEPROM ures/serult/regi verzioju (elso inditas uj
-// panelen, vagy szenzorszam-valtozas), a bedrotozott alapertek lep eletbe -
-// vagyis a gep pontosan ugy viselkedik, mint a valtoztatas elott.
-void AnalogThresholdsLoad() {
-  for (uint8_t i = 0; i < ANALOG_SENSOR_COUNT; i++) analogThreshold[i] = ANALOG_DEFAULT_THRESHOLD;
-
-  if (EEPROM.read(AT_EE_ADDR + 0) != AT_EE_MAGIC0) return;
-  if (EEPROM.read(AT_EE_ADDR + 1) != AT_EE_MAGIC1) return;
-  if (EEPROM.read(AT_EE_ADDR + 2) != AT_EE_VERSION) return;
-  if (EEPROM.read(AT_EE_ADDR + 3) != (uint8_t)ANALOG_SENSOR_COUNT) return;
-  if (EEPROM.read(AT_EE_ADDR + AT_EE_SIZE - 1) != AnalogEepromChecksum()) return;
+// Egy EEPROM-rekord beolvasasa a megadott verzioszamra. HIGH, ha a rekord
+// ervenyes volt: a magic, a verzio, a szenzorszam ES a checksum is egyezik.
+// Csak ervenyes rekordbol veszunk at erteket, kulonben az out erintetlen.
+static boolean AnalogThresholdsReadRecord(uint8_t version, uint16_t* out) {
+  if (EEPROM.read(AT_EE_ADDR + 0) != AT_EE_MAGIC0) return LOW;
+  if (EEPROM.read(AT_EE_ADDR + 1) != AT_EE_MAGIC1) return LOW;
+  if (EEPROM.read(AT_EE_ADDR + 2) != version) return LOW;
+  if (EEPROM.read(AT_EE_ADDR + 3) != (uint8_t)ANALOG_SENSOR_COUNT) return LOW;
+  if (EEPROM.read(AT_EE_ADDR + AT_EE_SIZE - 1) != AnalogEepromChecksum()) return LOW;
 
   for (uint8_t i = 0; i < ANALOG_SENSOR_COUNT; i++) {
     uint16_t lo = EEPROM.read(AT_EE_ADDR + AT_EE_HEADER + 2 * i);
     uint16_t hi = EEPROM.read(AT_EE_ADDR + AT_EE_HEADER + 2 * i + 1);
     uint16_t v = lo | (hi << 8);
-    if (v <= 1023) analogThreshold[i] = v;   // 10 bites ADC
+    if (v <= 1023) out[i] = v;   // 10 bites ADC
+  }
+  return HIGH;
+}
+
+// Bootkor hivjuk. Ha az EEPROM ures vagy serult (elso inditas uj panelen,
+// szenzorszam-valtozas), a bedrotozott alapertekek lepnek eletbe.
+//
+// EGYSZERI ATALAKITAS (v1 -> v2, 2026-12-04): a gepen a golyotarolo kuszobei
+// 90-en alltak, az uj alapertek 30. Ezt puszta konstans-cserevel NEM lehet
+// elerni: a kuszobok az EEPROM-ban laknak, es az felulirja a kodban megadott
+// alapertekeket - flashelesre egyaltalan nem valtozna semmi. Ezert a regi
+// rekordot egyszer atalakitjuk. A golyotarolo az uj alapertekre all, a VUK
+// viszont MEGORZI a gepen behangolt erteket, mert azt nem kertek valtozni.
+// Az atalakitas utan a szerviz menu tovabbra is szabadon hangol, es a
+// hangolt erteket semmi nem lapitja vissza: a mar v2-es rekordot
+// erintetlenul olvassuk.
+void AnalogThresholdsLoad() {
+  for (uint8_t i = 0; i < ANALOG_SENSOR_COUNT; i++) {
+    analogThreshold[i] = AnalogDefaultThreshold(i);
+  }
+
+  if (AnalogThresholdsReadRecord(AT_EE_VERSION, analogThreshold)) return;
+
+  uint16_t elozo[ANALOG_SENSOR_COUNT];
+  for (uint8_t i = 0; i < ANALOG_SENSOR_COUNT; i++) {
+    elozo[i] = AnalogDefaultThreshold(i);
+  }
+  if (AnalogThresholdsReadRecord(AT_EE_VERSION_LEGACY, elozo)) {
+    analogThreshold[ANALOG_VUK_INDEX] = elozo[ANALOG_VUK_INDEX];
+    AnalogThresholdsSave();  // v2 rekord: az atalakitas nem fut ujra
   }
 }
 
