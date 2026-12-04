@@ -58,5 +58,55 @@ class HighscoreSerialI2CTests(unittest.TestCase):
         self.assertIn("wTrig.trackPlayPoly(firstHitSound);", SKETCH)
 
 
+class HighscoreKeyRepeatTests(unittest.TestCase):
+    """A nevbeiro gombok ismetlesi gatja. Ez a betuleptetes felso sebessege,
+    es NEM tartasra ismetel: minden betuhoz le kell engedni a gombot. A gat
+    azt szabja meg, milyen surun fogadunk el ket egymast koveto leutest."""
+
+    GATES = (
+        ("lfHscSw", "lfHscTimer", "leftFlipperButton"),
+        ("rfHscSw", "rfHscTimer", "rightflipperButton"),
+        ("shHscSw", "shHscTimer", "ballShooterButton"),
+        ("stHscSw", "stHscTimer", "startButton"),
+    )
+
+    def test_the_gate_is_a_single_named_constant(self):
+        self.assertIn("const unsigned long HISCORE_KEY_REPEAT_MS = 125UL;", SKETCH)
+
+    def test_every_button_uses_the_constant_and_rollover_safe_arithmetic(self):
+        # A "millis() - 250 > timer" forma atfordulaskor (49,7 nap) es az elso
+        # 250 ms-ban alulcsordul, tehat a gat ott egyaltalan nem gatol. A
+        # helyes forma a "millis() - timer > gat".
+        for sw, timer, button in self.GATES:
+            self.assertRegex(
+                SKETCH,
+                r"if \(%s == 1 && millis\(\) - %s > HISCORE_KEY_REPEAT_MS &&\s*"
+                r"SimDigitalRead\(%s\) == HIGH\) \{" % (sw, timer, button),
+                sw,
+            )
+            self.assertNotIn("millis() - 250 > %s" % timer, SKETCH)
+
+    def test_releasing_the_button_is_still_required(self):
+        # Ha a felengedes feltetele kiesne, a tartott gomb automatikusan
+        # ismetelne - az egy MAS viselkedes, amit nem kertek, es a 125 ms-os
+        # gattal vegigszaladna az abecen.
+        for sw, _timer, button in self.GATES:
+            self.assertIn("SimDigitalRead(%s) == HIGH" % button, SKETCH, sw)
+
+    def test_the_gui_adds_no_further_rate_limit(self):
+        # A firmware gatja csak akkor a tenyleges felso sebesseg, ha a GUI
+        # minden bejovo esemenyt egy betulepesre fordit, sajat varakozas nelkul.
+        machine = (GUI_ROOT / "src" / "state_machine.py").read_text(encoding="utf-8")
+        for kind, call in (("FLIPPER_LEFT", "prev_char"),
+                           ("FLIPPER_RIGHT", "next_char")):
+            block = re.search(
+                r'event\.kind == "%s":(.*?)elif event\.kind == "' % kind,
+                machine, re.DOTALL)
+            self.assertIsNotNone(block, kind)
+            body = block.group(1)
+            self.assertIn("self.name_entry.%s()" % call, body)
+            self.assertNotIn("time.monotonic()", body)
+
+
 if __name__ == "__main__":
     unittest.main()

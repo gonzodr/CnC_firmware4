@@ -1079,6 +1079,12 @@ unsigned long hurryUpTimer = 0;
 // A Hurry Up hossza. Korabban ket helyen bedrotozott 80000 volt; a GUI a
 // visszaszamlalashoz megkapja az erteket, igy elég itt atirni.
 const unsigned long HURRY_UP_DURATION_MS = 60000UL;
+// A nevbeiro gombok ismetlesi gatja: egy leutes utan ennyi ideig nem
+// fogadunk el ujat ugyanattol a gombtol (a gomb felengedese is kell).
+// Ez a betuleptetes felso sebessege. 2026-12-04: 250 -> 125 ms, mert a
+// jatekos pont ketszer olyan gyorsan leptetett volna, mint amit engedett.
+// A perges ehhez kepest 1-5 ms, tehat meg mindig nagysagrendekkel alatta van.
+const unsigned long HISCORE_KEY_REPEAT_MS = 125UL;
 unsigned long stHscTimer = 0;
 unsigned long lfHscTimer = 0;
 unsigned long rfHscTimer = 0;
@@ -3255,7 +3261,8 @@ void intmMode() {
       Serial.println("FLIPPER_LEFT"); // Python GUI protokoll (regi Unity-nev: "Right")
       delay(20);
     }
-    if (lfHscSw == 1 && millis() - 250 > lfHscTimer && SimDigitalRead(leftFlipperButton) == HIGH) {
+    if (lfHscSw == 1 && millis() - lfHscTimer > HISCORE_KEY_REPEAT_MS &&
+        SimDigitalRead(leftFlipperButton) == HIGH) {
       lfHscSw = 0;
     }
 
@@ -3266,7 +3273,8 @@ void intmMode() {
       Serial.println("FLIPPER_RIGHT"); // Python GUI protokoll (regi Unity-nev: "Left")
       delay(20);
     }
-    if (rfHscSw == 1 && millis() - 250 > rfHscTimer && SimDigitalRead(rightflipperButton) == HIGH) {
+    if (rfHscSw == 1 && millis() - rfHscTimer > HISCORE_KEY_REPEAT_MS &&
+        SimDigitalRead(rightflipperButton) == HIGH) {
       rfHscSw = 0;
     }
 
@@ -3277,7 +3285,8 @@ void intmMode() {
       Serial.println("PLAYER_PRESS"); // Python GUI protokoll: betu kivalasztasa
       delay(20);
     }
-    if (shHscSw == 1 && millis() - 250 > shHscTimer && SimDigitalRead(ballShooterButton) == HIGH) {
+    if (shHscSw == 1 && millis() - shHscTimer > HISCORE_KEY_REPEAT_MS &&
+        SimDigitalRead(ballShooterButton) == HIGH) {
       shHscSw = 0;
     }
 
@@ -3287,7 +3296,8 @@ void intmMode() {
       Serial.println("Start"); // GUI: nevbevitel kihagyasa (skip)
       delay(20);
     }
-    if (stHscSw == 1 && millis() - 250 > stHscTimer && SimDigitalRead(startButton) == HIGH) {
+    if (stHscSw == 1 && millis() - stHscTimer > HISCORE_KEY_REPEAT_MS &&
+        SimDigitalRead(startButton) == HIGH) {
       stHscSw = 0;
     }
 
