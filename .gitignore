@@ -25,3 +25,6 @@ effect_data.h.bak
 *.exe
 *.pdb
 *.ilk
+
+# A kabinetbol lehozott diagnosztikai naplok (gep-adat, nem forras).
+/logs/
