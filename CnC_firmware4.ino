@@ -687,6 +687,12 @@ unsigned long troughTrustedMatchSince = 0;
 uint8_t troughFaultCode = 0;
 unsigned long troughFaultSince = 0;
 boolean troughFaultReported = LOW;
+// These survive transient sensor recovery. Only an explicit new game or
+// service drain with a verified full rack starts a new accounting epoch.
+boolean troughSafetyFaultLatched = LOW;
+boolean troughFeedBaselinePending = LOW;
+unsigned long troughSafetyLastReportAt = 0;
+const unsigned long TROUGH_SAFETY_REPORT_MS = 2000UL;
 
 // Kapcsolhato, gepjatek kozben is futo CSV-szeru diagnosztika. A GUI csak
 // akkor ker adatot, amikor a szervizmenu SENSOR LOG kapcsoloja aktiv.
@@ -1220,6 +1226,7 @@ void loop() {
   SimPoll();         // probapadi szimulator lepteto - eles buildben ures
   AnalogTestPoll();  // analog teszt-stream a szerviz menunek (h_analog_test.ino)
   PollControlSerial(); // Highscore Exit es LT/MG parancsok kozos sorparserben.
+  ServiceTroughSafety(); // Fault reporting is independent of sensor logging.
   SensorTelemetryPoll(); // kapcsolhato 10 Hz-es nyers tar/UFO diagnosztika
   ServiceSwitchLog();    // kapcsolhato, el-vezerelt digitalis bemenet-naplo
   ServiceWeedMeter(); // Legfeljebb 25 ms-os I2C probalkozas a jateklogika elott.
@@ -1371,9 +1378,10 @@ void ResetTrustedTroughForNewGame() {
   troughArrivalArmed = LOW;
   troughExpectedSidelaneArrival = LOW;
   troughMeasurementInhibited = LOW;
-  troughFaultCode = 0;
-  troughFaultSince = 0;
-  troughFaultReported = LOW;
+  if (troughSafetyFaultLatched == LOW) ClearTroughFault();
+  troughFeedBaselinePending = LOW;
+  // Keep a previous latch visible until this deliberate restart has
+  // actually acquired a fresh, stable full rack in ReconcileTrustedTrough.
   ResetTroughSensorFilters();
   ResetBallDrainQualification();
 }
@@ -1492,6 +1500,7 @@ void SampleTroughSensors(unsigned long now, boolean updateFilter) {
 }
 
 void SetTroughFault(uint8_t code, unsigned long now) {
+  if (troughSafetyFaultLatched == HIGH) return;
   if (troughFaultCode != code) {
     troughFaultCode = code;
     troughFaultSince = now;
@@ -1500,9 +1509,61 @@ void SetTroughFault(uint8_t code, unsigned long now) {
 }
 
 void ClearTroughFault() {
+  if (troughSafetyFaultLatched == HIGH) return;
   troughFaultCode = 0;
   troughFaultSince = 0;
   troughFaultReported = LOW;
+}
+
+void SendTroughSafetyState() {
+  Serial.print(F("TROUGH_SAFETY,FAULT,"));
+  Serial.print(troughFaultCode);
+  Serial.print(','); Serial.print(BIS);
+  Serial.print(','); Serial.print(troughObservedCount);
+  Serial.print(','); Serial.println(troughFeedSeq);
+  troughSafetyLastReportAt = millis();
+}
+
+void LatchTroughSafetyFault(uint8_t code, unsigned long now) {
+  if (troughSafetyFaultLatched == HIGH) return;
+  SetTroughFault(code, now);
+  troughSafetyFaultLatched = HIGH;
+  troughArrivalArmed = LOW;
+  ResetBallDrainQualification();
+  SendTroughSafetyState();
+}
+
+void ServiceTroughSafety() {
+  if (millis() - troughSafetyLastReportAt < TROUGH_SAFETY_REPORT_MS) return;
+  if (troughSafetyFaultLatched == HIGH) {
+    SendTroughSafetyState();
+  } else if (trustedTroughInitialized == HIGH) {
+    // Resynchronize a reconnected GUI, including a lost recovery message.
+    Serial.println(F("TROUGH_SAFETY,OK"));
+    troughSafetyLastReportAt = millis();
+  }
+}
+
+boolean RecoverTroughAfterService() {
+  const unsigned long now = millis();
+  if (serviceAbortActive != HIGH || serviceAbortFullSince == 0 ||
+      now - serviceAbortFullSince < 500UL ||
+      troughObservedValid != HIGH || troughObservedConfirmed != HIGH ||
+      troughObservedCount != TROUGH_BALL_COUNT || !TroughSensorsSettled(now) ||
+      troughMeasurementInhibited == HIGH || shoot != 0 || kick != 0 ||
+      SimDigitalRead(shooterLaneSwitch) == LOW) return false;
+  // Deliberate service abort + a confirmed full rack is a controlled reset.
+  BIS = TROUGH_BALL_COUNT;
+  trustedTroughInitialized = HIGH;
+  troughSafetyFaultLatched = LOW;
+  troughFeedBaselinePending = LOW;
+  troughArrivalArmed = LOW;
+  troughTrustedMatchSince = 0;
+  ClearTroughFault();
+  ResetBallDrainQualification();
+  Serial.println(F("TROUGH_SAFETY,OK"));
+  troughSafetyLastReportAt = millis();
+  return true;
 }
 
 // Csak stabil es novekvo fizikai kep modosithatja a trusted szamlalot.
@@ -1510,20 +1571,35 @@ void ClearTroughFault() {
 // kotve. Ha a fizikai kep kevesebbet mutat, megjegyezzuk a hibat, de BIS marad.
 void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
   if (trustedTroughInitialized == LOW) {
+    // A deliberately started game still needs all five balls accounted for.
+    if (observed != TROUGH_BALL_COUNT) {
+      SetTroughFault(3, now);
+      return;
+    }
     BIS = observed;
     trustedTroughInitialized = HIGH;
+    troughSafetyFaultLatched = LOW;
+    troughFeedBaselinePending = LOW;
     troughArrivalArmed = (observed < TROUGH_BALL_COUNT) ? HIGH : LOW;
     troughTrustedMatchSince = now;
     ClearTroughFault();
     ResetBallDrainQualification();
+    Serial.println(F("TROUGH_SAFETY,OK"));
+    troughSafetyLastReportAt = millis();
     return;
   }
+  if (troughSafetyFaultLatched == HIGH) return;
 
   if (observed == BIS) {
+    if (BallDrainTemporarilyBlocked()) {
+      troughTrustedMatchSince = 0;
+      return;
+    }
     if (troughTrustedMatchSince == 0) troughTrustedMatchSince = now;
     if (BIS < TROUGH_BALL_COUNT &&
         now - troughTrustedMatchSince >= TROUGH_TRUST_MATCH_ARM_MS) {
       troughArrivalArmed = HIGH;
+      troughFeedBaselinePending = LOW;
     }
     ClearTroughFault();
     return;
@@ -1533,13 +1609,19 @@ void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
   if (observed < BIS) {
     // Fontos: ezt akarhany masodpercig produkalhatja egy szakado infra,
     // a trusted darabszam akkor sem csokkenhet magatol.
-    SetTroughFault(2, now); // fizikai kep kevesebb a trusted szamnal
+    if (!BallDrainTemporarilyBlocked()) LatchTroughSafetyFault(2, now);
     return;
   }
 
   if (troughArrivalArmed == HIGH && BallDrainTemporarilyBlocked()) {
     // A stabil novekedeset megorizzuk; amint a VUK/shooter/feed blokk
     // megszunik, ugyanez a megerositett minta ujra ide jut es elfogadhato.
+    return;
+  }
+  if (troughFeedBaselinePending == HIGH) {
+    // A kick proves that a ball left the shooter, not that the trough
+    // sensors ever observed the departure. A stuck-full input is not a return.
+    if (!BallDrainTemporarilyBlocked()) LatchTroughSafetyFault(4, now);
     return;
   }
   if (troughArrivalArmed == HIGH) {
@@ -1571,7 +1653,8 @@ boolean TroughSensorsSettled(unsigned long now) {
 }
 
 boolean TroughTrustedPhysicalMatch() {
-  return trustedTroughInitialized == HIGH && troughObservedValid == HIGH &&
+  return troughSafetyFaultLatched == LOW && troughFeedBaselinePending == LOW &&
+         trustedTroughInitialized == HIGH && troughObservedValid == HIGH &&
          troughObservedConfirmed == HIGH && troughObservedCount == BIS &&
          TroughSensorsSettled(millis());
 }
@@ -1615,6 +1698,7 @@ uint16_t TroughSensorStateFlags() {
   // A GUI CSV-bontasahoz rogzitett bitkiosztas:
   // 0=inhibit, 1=shoot, 2=kick, 3=shooter switch, 4=UFO busy,
   // 5=ballsave, 6=multiball, 7=drain armed.
+  // 8=latched accounting fault, 9=post-feed baseline pending.
   uint16_t flags = 0;
   if (troughMeasurementInhibited == HIGH) flags |= (1U << 0);
   if (shoot != 0) flags |= (1U << 1);
@@ -1626,6 +1710,8 @@ uint16_t TroughSensorStateFlags() {
   if (ballsaversw == HIGH) flags |= (1U << 5);
   if (multiball != 0) flags |= (1U << 6);
   if (ballDrainArmed == HIGH) flags |= (1U << 7);
+  if (troughSafetyFaultLatched == HIGH) flags |= (1U << 8);
+  if (troughFeedBaselinePending == HIGH) flags |= (1U << 9);
   return flags;
 }
 
@@ -1707,10 +1793,14 @@ void SensorTelemetryPoll() {
 // visszagurulhatnak es ujrarendezodhetnek a sorban.
 boolean BeginTroughFeed() {
   if (shoot != 0 || trustedTroughInitialized == LOW || BIS <= 0) return false;
+  // This common gate covers first ball, all saves and multiball top-ups,
+  // including the explicit Dave-lane and delayed SpaceCoke paths.
+  if (!TroughTrustedPhysicalMatch()) return false;
   BIS--;
   troughFeedSeq++;
   if (troughFeedSeq == 0) troughFeedSeq = 1;
   troughArrivalArmed = LOW;
+  troughFeedBaselinePending = HIGH;
   troughTrustedMatchSince = 0;
   troughObservedConfirmed = LOW;
   troughCountCandidate = 255;
@@ -1733,7 +1823,8 @@ boolean BeginTroughFeedFor(uint8_t reason) {
 boolean BallDrainTemporarilyBlocked() {
   // A teljes tar nem lehet drain-bizonyitek, ha biztosan tudjuk, hogy egy
   // golyo mashol van: eppen adagoljuk, a kilovosavban ul vagy az UFO tartja.
-  return troughMeasurementInhibited == HIGH || shoot != 0 || kick != 0 ||
+  return troughSafetyFaultLatched == HIGH ||
+         troughMeasurementInhibited == HIGH || shoot != 0 || kick != 0 ||
          SimDigitalRead(shooterLaneSwitch) == LOW || ufoshoot != 0 ||
          ufoDetectStartedAt != 0 || ufoWheelWaiting == HIGH ||
          MunchiesOwnsGameLoop();
@@ -1797,10 +1888,8 @@ void Ballhandler() {
         if (sidelaneBallsaverSw == HIGH && BIS != 0) {
           sidelaneBallsaverSw = LOW;
           if (BeginTroughFeedFor(3)) {
-            // A DAVE lane explicit bizonyitek arra, hogy a megmentett golyo
-            // a tar fele tart. Ez az egyetlen normal jatekbeli kivetel,
-            // amelyhez nem kell elobb observed==trusted baseline.
-            troughArrivalArmed = HIGH;
+            // Dave lane may request a save, but cannot bypass departure
+            // confirmation or clear a latched accounting fault.
             ballSaveFeedStarted = HIGH;
             TriggerHurryHit(HURRY_ZONE_BALLSAVE);
             if (firstplay == LOW) {
@@ -1831,7 +1920,6 @@ void Ballhandler() {
         if (sidelaneBallsaverSw == HIGH && BIS != 0) {
           sidelaneBallsaverSw = LOW;
           if (BIS > 1 && BeginTroughFeedFor(3)) {
-            troughArrivalArmed = HIGH;
             maxBallSw = LOW;
             troughExpectedSidelaneArrival = LOW;
             TriggerHurryHit(HURRY_ZONE_BALLSAVE);
@@ -1847,9 +1935,6 @@ void Ballhandler() {
         }
         if (maxBallSw == HIGH && millis() - maxBallSwTimer > 1000) {
           if (BeginTroughFeedFor(4)) {
-            if (troughExpectedSidelaneArrival == HIGH) {
-              troughArrivalArmed = HIGH;
-            }
             TriggerHurryHit(HURRY_ZONE_BALLSAVE);
             if (firstplay == LOW) {
               startmus = LOW;
@@ -2071,14 +2156,8 @@ void Ballhandler() {
       }
       kick = 0;
       shoot = 0;
-      // A kick csak zarva latott shooter-lane kapcsolobol indulhatott, tehat
-      // bizonyitja, hogy az elozo feed tenyleg kijutott a tarbol. Ettol az
-      // epochtol kezdve akar tobb gyors multiball-visszateres is elfogadhato;
-      // az engedelyt csak a kovetkezo BeginTroughFeed() torli.
-      if (trustedTroughInitialized == HIGH && BIS < TROUGH_BALL_COUNT) {
-        troughArrivalArmed = HIGH;
-        troughTrustedMatchSince = millis();
-      }
+      // Only a fresh, stable observed==BIS trough baseline can rearm arrivals.
+      // Shooter release must not rearm a sensor that stayed falsely full.
       shootfail = 0;
     }
   }
@@ -2646,9 +2725,7 @@ void BeginServiceAbort() {
   // ebben a frame-ben menu-re valt, nem var a drainre.
   AbortMunchiesForService();
   ResetAbortedGameplayState();
-  // A megszakitott jatek golyoit most szandekosan visszatereljuk a tarba.
-  // A trusted szamot nem nullazzuk, de engedelyezzuk a stabil novekedeseket.
-  troughArrivalArmed = HIGH;
+  // Preserve the fault until the explicit service drain observes a full rack.
   troughTrustedMatchSince = 0;
   wTrig.stopAllTracks();
   DisableGameplayCoilsForService();
@@ -2693,9 +2770,13 @@ void ServiceAbortUpdate() {
   // visszaert, a jatek mar attract-kesz, de az intmon=4 marad: igy a GUI
   // menuje es a negy fizikai gomb tovabbra is hasznalhato a kilepesig.
   MIV(HIGH);
-  if (BIS == 5 && TroughTrustedPhysicalMatch()) {
+  if (troughObservedValid == HIGH && troughObservedConfirmed == HIGH &&
+      troughObservedCount == TROUGH_BALL_COUNT && TroughSensorsSettled(millis()) &&
+      troughMeasurementInhibited == LOW && shoot == 0 && kick == 0 &&
+      SimDigitalRead(shooterLaneSwitch) == HIGH) {
     if (serviceAbortFullSince == 0) serviceAbortFullSince = now;
     if (now - serviceAbortFullSince >= 500UL) {
+      if (!RecoverTroughAfterService()) return;
       serviceAbortActive = LOW;
       BIP = 1;
       ball = 1;
@@ -6664,13 +6745,14 @@ void Tilt() {
         digitalWrite(shooterlaneCoil, LOW);
         // Tilt utan a jatek veget ert: minden kint levo golyo jogosan terhet
         // vissza, es egy gyors multiball-drainnel is el kell jutnunk az 5-ig.
-        troughArrivalArmed = HIGH;
-        while (BIS != 5) {
+        while (BIS != 5 && troughSafetyFaultLatched == LOW) {
             MIV(HIGH);
             RunLightEffect();
             FastLED.show();
             delay(1000 / UPDATES_PER_SECOND);
         }
+        // A sensor fault must not trap the main loop in a tilt wait: the
+        // operator needs serial/status and the service controls to recover.
         StopFullBakedEffect();
         // A warning/allapot reset a kovetkezo golyo inittable() rutinjaban
         // tortenik. Addig maradjon reteszelve, nehogy ujra lefusson.

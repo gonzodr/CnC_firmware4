@@ -99,7 +99,7 @@ class BallDeliverySafetyTests(unittest.TestCase):
         self.assertIn("int BIS = 0;", MAIN)
         self.assertIn("BIS--;", MAIN)
         self.assertIn("if (observed < BIS)", MAIN)
-        self.assertIn("SetTroughFault(2, now)", MAIN)
+        self.assertIn("LatchTroughSafetyFault(2, now)", MAIN)
         self.assertNotIn(
             "BIS = ballPresent1 + ballPresent2 + ballPresent3 + ballPresent4 + ballPresent5",
             MAIN,

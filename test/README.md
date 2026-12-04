@@ -183,6 +183,46 @@ minimum scan interval, idle traffic and stop/restart behavior.
 
 ## Fresh trough evidence for drain and multiball end
 
+### Latched accounting safety and post-feed baseline
+
+Every trough feed now requires a fresh physical/trusted match. Feeding
+sets `feed_baseline_pending`: a shooter kick, Dave save or tilt cannot
+rearm arrivals. After settling, the new physical count must equal the
+decremented trusted count continuously for 250 ms (after the existing
+450 ms count confirmation). Multiball may still return several balls in
+one window after that baseline has been acquired.
+
+A confirmed physical count below the trusted count latches fault 2.
+A confirmed higher count before the post-feed baseline latches fault 4.
+All feed paths, normal drain, multiball end and summary release decisions
+are then blocked; later full-rack readings cannot clear the latch. A
+very fast real drain before a verified departure can therefore pause the
+attempt instead of guessing. Physical sensor repair is still needed:
+an initially healthy sensor that lies long enough can still cause the
+first bad decision; the latch contains the subsequent cascade.
+
+Recovery requires either an explicitly started new game that acquires a
+fresh, confirmed five-ball rack, or the existing service-abort procedure
+with a fresh full-rack observation for an additional 500 ms and an empty
+shooter lane. Gather all five balls before recovery. Service abort ends
+the current attempt. There is no automatic downward rebasing of BIS and
+no automatic unlatch when an intermittent sensor happens to recover.
+
+`TROUGH_SAFETY,FAULT,<code>,<trusted>,<observed>,<feedSeq>` is sent on the
+fault and repeated every two seconds, even with sensor logging off.
+`TROUGH_SAFETY,OK` follows verified recovery and is also repeated while
+initialized and healthy, so a reconnect or lost OK cannot leave a stale
+GUI warning. Sensor `stateFlags` bits 8
+and 9 report the latch and pending baseline; existing fields retain their
+positions. The matching GUI shows a persistent `BALL SENSOR FAULT - SERVICE`
+message until firmware confirms recovery.
+
+`python -B test/run_trough_runtime.py` now also checks the recorded
+57/34/48 ADC failure levels, all feed reasons including Dave/SpaceCoke,
+stuck-full after launch, latch retention, controlled service/new-game
+recovery and healthy multiball top-ups/returns. The tilt wait exits on a
+latched fault so serial reporting and service controls remain accessible.
+
 Run `python test/run_trough_runtime.py` (GCC, Clang or Visual Studio 2022
 Community). It compiles the actual firmware trough functions and decision
 conditions with deterministic ADC/time inputs. Cases cover A4 recovering

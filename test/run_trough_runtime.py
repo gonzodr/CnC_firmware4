@@ -30,12 +30,18 @@ names = ["ResetBallDrainQualification", "ResetTroughSensorFilters",
          "SampleTroughSensors", "SetTroughFault", "ClearTroughFault",
          "ReconcileTrustedTrough", "TroughTrustedPhysicalMatch",
          "UpdateTrustedTroughFromStableMask", "MIV"]
+names += ["SendTroughSafetyState", "LatchTroughSafetyFault", "ServiceTroughSafety",
+          "RecoverTroughAfterService", "BeginTroughFeed", "BeginTroughFeedFor",
+          "BallDrainTemporarilyBlocked"]
 if "boolean TroughSensorsSettled(" in source:
     names.append("TroughSensorsSettled")
 globals_start = source.index("const uint8_t BALL_DRAIN_CONFIRM_READS")
 globals_end = source.index("// Kapcsolhato, gepjatek kozben is futo CSV-szeru diagnosztika.", globals_start)
 code = '''#include <cstdint>
 #include <cstdio>
+#include <cassert>
+#include <cstring>
+#define F(x) x
 using boolean = bool;
 constexpr bool LOW=false, HIGH=true;
 int BIS=4;
@@ -49,10 +55,28 @@ int ball1,ball2,ball3,ball4,ball5;
 int ballPresent1,ballPresent2,ballPresent3,ballPresent4,ballPresent5;
 int sensorLogRaw[6];
 uint8_t sensorLogRawBIS;
+uint16_t troughFeedSeq=0;
+uint8_t lastTroughFeedReason=0;
+boolean shoot=LOW, ufoWheelWaiting=LOW, serviceAbortActive=LOW;
+int kick=0, ufoshoot=0, shooterLaneSwitch=13;
+bool shooterClosed=false;
+unsigned long shoottimer=0, shoottimer2=0, ufoDetectStartedAt=0, serviceAbortFullSince=0;
+int SimDigitalRead(int) { return shooterClosed ? LOW : HIGH; }
+boolean MunchiesOwnsGameLoop() { return false; }
+struct SerialStub {
+  int faults=0, recoveries=0;
+  void print(const char* value) {
+    if(std::strcmp(value,"TROUGH_SAFETY,FAULT,")==0) faults++;
+  }
+  void println(const char* value) {
+    if(std::strcmp(value,"TROUGH_SAFETY,OK")==0) recoveries++;
+  }
+  template<class T> void print(T) {}
+  template<class T> void println(T) {}
+} Serial;
 uint16_t analogThreshold[6]={100,100,100,100,100,100};
 constexpr int PIN_A0=0,PIN_A1=1,PIN_A2=2,PIN_A3=3,PIN_A4=4;
 int AnalogSensorReadStable(int pin) { return adc[pin]; }
-bool BallDrainTemporarilyBlocked() { return false; }
 void Blinktimer() {
   if(clockNow-blinkPrev>=1000) { blinkPrev=clockNow; BallReadState=!BallReadState; }
 }
@@ -69,10 +93,17 @@ multi_end = source.index(") {", multi_start)
 code += "\nbool multiReady() { return " + source[multi_start + 4:multi_end] + "; }\n"
 code += '''
 void setup(int stored) {
+  shoot=LOW; kick=0; shooterClosed=false; serviceAbortActive=LOW;
+  troughSafetyFaultLatched=LOW; // Each isolated case seeds a known healthy baseline.
   ResetTrustedTroughForNewGame();
   BIS=stored; trustedTroughInitialized=HIGH; troughArrivalArmed=HIGH; ballDrainArmed=HIGH;
   blinkPrev=0; BallReadState=false;
   for(int i=0;i<5;i++) adc[i]=(i<stored)?0:900;
+}
+void stable(int stored, unsigned long duration) {
+  for(int i=0;i<5;i++) adc[i]=(i<stored)?0:900;
+  unsigned long start=clockNow;
+  while(clockNow-start<duration) { MIV(HIGH); clockNow+=10; }
 }
 int main() {
   setup(4);
@@ -136,6 +167,74 @@ int main() {
   bool oldMultiVeto=!multiReady();
   std::printf("Real single-ball continuation ends multiball=%d; old snapshot vetoed=%d\\n",
       realMultiEnd,oldMultiVeto);
+
+  // A shooter kick cannot turn a sensor which stayed full into a return.
+  setup(5); clockNow=10000; stable(5,1000);
+  assert(BeginTroughFeedFor(1));
+  uint16_t feeds=troughFeedSeq;
+  assert(BIS==4 && troughFeedBaselinePending && !troughArrivalArmed);
+  shoot=LOW; stable(5,3000); // Simulate shooter release; A4 stayed falsely occupied.
+  assert(troughSafetyFaultLatched && troughFaultCode==4 && BIS==4 && !ready());
+  int reports=Serial.faults;
+  ServiceTroughSafety();
+  assert(Serial.faults==reports);
+  clockNow+=2000; ServiceTroughSafety();
+  assert(Serial.faults==reports+1); // No sensor logger needed for status.
+  for(int reason=1;reason<=4;reason++) assert(!BeginTroughFeedFor(reason));
+  assert(troughFeedSeq==feeds);
+  stable(4,2000); ClearTroughFault(); stable(5,2000);
+  assert(troughSafetyFaultLatched && troughFaultCode==4 && !ready());
+  assert(!RecoverTroughAfterService()); // A full pattern alone is not recovery.
+
+  // The recorded failure: after the first phantom save, A3/A4 are empty
+  // (136/185 ADC), then fall together to 34/48. Inventory must freeze at
+  // the lower-count contradiction, before that second false-full pattern.
+  setup(4); clockNow=20000; stable(4,1000);
+  // Recorded A4 level 57 is below the occupancy threshold for long enough
+  // to look exactly like a real return. This first bad decision cannot be
+  // identified from that channel alone; contain its consequences instead.
+  adc[4]=57;
+  for(int i=0;i<80;i++) { MIV(HIGH); clockNow+=10; }
+  assert(BIS==5);
+  assert(BeginTroughFeedFor(2));
+  shoot=LOW;
+  adc[0]=adc[1]=adc[2]=0; adc[3]=136; adc[4]=185;
+  for(int i=0;i<220;i++) { MIV(HIGH); clockNow+=10; }
+  // Recorded two-ball field: three stored, yet the cache says four.
+  assert(troughSafetyFaultLatched && troughFaultCode==2 && BIS==4);
+  adc[2]=0; adc[3]=34; adc[4]=48;
+  for(int i=0;i<200;i++) { MIV(HIGH); clockNow+=10; }
+  assert(troughSafetyFaultLatched && BIS==4 && !ready());
+  assert(!BeginTroughFeedFor(2) && !BeginTroughFeedFor(3) && !BeginTroughFeedFor(4));
+  ClearTroughFault(); assert(troughFaultCode==2);
+
+  // Only an explicit service drain + fresh, settled full rack can recover.
+  serviceAbortActive=HIGH; serviceAbortFullSince=clockNow-600;
+  stable(4,1000); assert(!RecoverTroughAfterService());
+  stable(5,1200); shooterClosed=true; assert(!RecoverTroughAfterService());
+  shooterClosed=false; serviceAbortFullSince=clockNow-100;
+  assert(!RecoverTroughAfterService());
+  serviceAbortFullSince=clockNow-600; assert(RecoverTroughAfterService());
+  assert(!troughSafetyFaultLatched && !troughFeedBaselinePending && BIS==5 && troughFaultCode==0);
+  int recovered=Serial.recoveries;
+  clockNow+=2000; ServiceTroughSafety();
+  assert(Serial.recoveries==recovered+1); // Lost OK/reconnect heals the GUI too.
+
+  // A new game acquires all five balls before allowing any launch.
+  LatchTroughSafetyFault(2,clockNow);
+  ResetTrustedTroughForNewGame(); stable(3,1000);
+  assert(troughSafetyFaultLatched && !trustedTroughInitialized && !BeginTroughFeedFor(1));
+  stable(5,1000); assert(trustedTroughInitialized && BeginTroughFeedFor(1));
+  assert(!BeginTroughFeedFor(2));
+  shoot=LOW; stable(4,2200);
+  assert(!troughSafetyFaultLatched && !troughFeedBaselinePending && troughArrivalArmed);
+  assert(BeginTroughFeedFor(2)); shoot=LOW; stable(3,2200);
+  assert(BeginTroughFeedFor(4)); shoot=LOW; stable(2,2200);
+  assert(!troughSafetyFaultLatched && troughArrivalArmed);
+  stable(3,1000); stable(5,1200); // Multiple monotonic multiball returns.
+  assert(!troughSafetyFaultLatched && ready());
+  std::printf("Safety latches: stuck-full launch, mismatch, save/Dave/SpaceCoke veto, "
+              "explicit recovery, new game and legitimate multiball PASS\\n");
   return (!falseDrain && twoBallRejected && shortSpikeRejected && realDrain &&
       fastMultiDrain && staleVeto && gapRestarted && realMultiEnd && oldMultiVeto) ? 0 : 1;
 }
