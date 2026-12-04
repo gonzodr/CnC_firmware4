@@ -1215,6 +1215,7 @@ void setup() {
 }
 
 void loop() {
+  EnforceFlipperState(); // UI/summary must drop held flippers before any slow I/O.
   CoilGuardReport(); // jelzi a sorosra, ha a tekercsvedelem kozbelepett
   SimPoll();         // probapadi szimulator lepteto - eles buildben ures
   AnalogTestPoll();  // analog teszt-stream a szerviz menunek (h_analog_test.ino)
@@ -1320,6 +1321,7 @@ void loop() {
     // alljon meg a baked animacio ~masodpercei alatt.
     FillLEDsFromPaletteColors(startIndex, (effect == LOW) ? runLightStartLed : 68);
   }
+  EnforceFlipperState(); // Also cover a mode change during this gameplay pass.
   RunMunchiesLights(); // minijatek alatt a legutolso jatekfeny-reteg
   RunLightTest(); // szerviz-menu light test: ha aktiv, feluliria a leds[]-et (loopolva, csak vizualis)
   FastLED.show();
@@ -1877,8 +1879,7 @@ void Ballhandler() {
       // csak egy friss, tarbol-kilepett (<5) allapot utan lehessen drain.
       troughMeasurementInhibited = LOW;
       ResetBallDrainQualification();
-      digitalWrite(leftFlipperBat, LOW);
-      digitalWrite(rightFlipperBat, LOW);
+      DisableFlippers();
         wTrig.stopAllTracks();
         hurryUp = LOW;
         StopHurryUpLights();
@@ -2531,8 +2532,7 @@ boolean PollServiceCode() {
 }
 
 void DisableGameplayCoilsForService() {
-  digitalWrite(leftFlipperBat, LOW);
-  digitalWrite(rightFlipperBat, LOW);
+  DisableFlippers();
   digitalWrite(leftSlingshotCoil, LOW);
   digitalWrite(rightSlingshotCoil, LOW);
   digitalWrite(pop1Coil, LOW);
@@ -4089,7 +4089,36 @@ void Initlights() {
 /////////////////////////////////////////////////
 /////////////////////////////////////////////////
 
+boolean FlipperGameplayAllowed() {
+  // intmon==0 also covers the ball-end summary, so UI mode alone is not
+  // sufficient. firstplay stays HIGH until the next ball is actually fed.
+  if (intmon != 0 || summaryWaitActive == HIGH || firstplay == HIGH ||
+      ballTilted == HIGH || MunchiesOwnsGameLoop() ||
+      StandaloneMunchiesOwnsGameLoop()) return false;
+  // Mayhem keeps live flippers through its successful stage transitions,
+  // but not while waiting for balls, counting down, settling or completed.
+  if (MayhemOwnsGameLifecycle() && !MayhemScoringEnabled()) return false;
+  return true;
+}
+
+void DisableFlippers() {
+  digitalWrite(leftFlipperBat, LOW);
+  digitalWrite(rightFlipperBat, LOW);
+  flipl = LOW;
+  flipr = LOW;
+  flipltimer = 0;
+  fliprtimer = 0;
+}
+
+void EnforceFlipperState() {
+  if (!FlipperGameplayAllowed()) DisableFlippers();
+}
+
 void Left_Flipper() {
+  if (!FlipperGameplayAllowed()) {
+    DisableFlippers();
+    return;
+  }
   if (SimDigitalRead(leftFlipperButton) == LOW && flipl == 0) {
     flipl = 1;
     flipltimer = millis();
@@ -4105,6 +4134,10 @@ void Left_Flipper() {
 
 
 void Right_Flipper() {
+  if (!FlipperGameplayAllowed()) {
+    DisableFlippers();
+    return;
+  }
   if (SimDigitalRead(rightflipperButton) == LOW && flipr == 0) {
     flipr = 1;
     fliprtimer = millis();

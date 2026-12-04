@@ -5,6 +5,18 @@ tesztpadi Mega SIM-demója ugyanazt a soros eseménysort kell adja, mint a
 `golden_demo.events.txt` referencia. Ha a diff üres, a refaktor
 bizonyítottan megőrizte a viselkedést.
 
+## Flipperkarok játékállapot szerinti tiltása
+
+`python -B test/run_flipper_safety.py` a firmware valódi flipperkezelőit
+fordítja és futtatja tartott gombokkal. Lefedi a drain utáni ugyanazon
+ciklusban történő visszakapcsolást, a summary/ACK/várakozás állapotokat,
+game overt, névbevitelt, attractot, játékosválasztást, szervizt, tiltet és
+minigame-et. A tiltás mindkét kimenetet és belső bekapcsolási jelzőt törli,
+a főciklus elején és végén is érvényesül. Aktív normál játékban és a
+Mayhem játszható átmeneteiben továbbra is tarthatók a karok; nem kaptak
+CoilGuard-időkorlátot. Fizikai teszt: mindkét gombot tartva drain, summary,
+majd game over után is le kell ejteniük a karoknak.
+
 ## Előfeltétel: determinizmus
 
 A SIM-init fix `randomSeed()`-et állít (`0xC0FFEE`), így a demó minden
