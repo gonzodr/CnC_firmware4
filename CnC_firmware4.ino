@@ -1112,6 +1112,9 @@ const long interval = 100; // Ledstate blinktime intervall
 
 
 void setup() {
+  // Elso dolgunk: a szabad SRAM befestese, hogy a stack melysege
+  // utolag mergeto legyen (l_ram_watch.ino). Semmi mast nem hiv.
+  RamWatchPaint();
   AnalogThresholdsLoad(); // EEPROM-ban tarolt szenzor-kuszobok (h_analog_test.ino)
 
   FastLED.addLeds<LED_TYPE, DATA_PIN, COLOR_ORDER>(leds, NUM_LEDS).setCorrection( TypicalLEDStrip );
@@ -1210,6 +1213,7 @@ void setup() {
 
 #ifndef SIM_MODE
   Serial.println("BOOT,NORMAL,115200");
+  RamWatchPrint(); // alapvonal: ennyi szabad hely volt bootkor
 #endif
 
   
@@ -1223,6 +1227,7 @@ void setup() {
 void loop() {
   EnforceFlipperState(); // UI/summary must drop held flippers before any slow I/O.
   CoilGuardReport(); // jelzi a sorosra, ha a tekercsvedelem kozbelepett
+  RamWatchReport(); // csak uj SRAM-melypontnal szolal meg (l_ram_watch.ino)
   SimPoll();         // probapadi szimulator lepteto - eles buildben ures
   AnalogTestPoll();  // analog teszt-stream a szerviz menunek (h_analog_test.ino)
   PollControlSerial(); // Highscore Exit es LT/MG parancsok kozos sorparserben.

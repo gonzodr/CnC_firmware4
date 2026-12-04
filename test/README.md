@@ -235,3 +235,35 @@ samples older than 150 ms and interrupted confirmation windows cannot
 justify a drain or multiball end. Sensor logging remains observer-only.
 A sustained false signal identical to a real occupied sensor still needs
 hardware/log diagnosis; this change does not claim to distinguish those.
+
+## SRAM watchdog
+
+`RAM,<lowest_free_ever>,<free_now>` reports the measured SRAM headroom in
+bytes. The compiler only knows the globals (62% at `69738b7`); the stack
+depth that eats the remaining 3044 bytes is a runtime fact, and overflowing
+it has no error message - it silently overwrites game state and shows up as
+a random freeze or a misfired coil. `l_ram_watch.ino` paints the free area
+with a canary at the top of `setup()` and counts the bytes still untouched,
+which is the lowest free level ever reached.
+
+The line is printed once at boot as a baseline and afterwards only when the
+low-water mark drops at least `RAM_WATCH_STEP` (64) bytes further, scanned
+at most every 500 ms, so a healthy machine produces no traffic. `RAM?` on
+the control serial forces an immediate answer. `serial_reader` writes every
+incoming line into the full session log, so no GUI change is needed to keep
+the history.
+
+Measured budget for comparison: the deepest single stack frame in the
+firmware is `SendData()` at 109 bytes and `loop()` itself is 3, so the
+realistic peak is a few hundred bytes against 3044 free. If `RAM,` ever
+reports a few hundred, something new is recursing or buffering on the stack.
+
+`python test/run_ram_watch.py` (GCC, Clang or Visual Studio 2022 Community)
+compiles the real reporting functions against a simulated SRAM array and
+checks the canary count, the silence when painting never ran, the step and
+period gates, `millis()` rollover and the forced `RAM?` path.
+`python -m unittest test_ram_watch` covers what cannot run off-target: that
+painting is the first statement in `setup()`, that it runs with interrupts
+disabled (an ISR saves its context below the stack pointer, right into the
+band being overwritten), that it stays clear of the live stack, and that the
+watchdog is actually called from `setup()`, `loop()` and the parser.

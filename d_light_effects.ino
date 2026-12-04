@@ -468,6 +468,10 @@ void HandleControlCmd(const char* s) {
     HandleMayhemDone(s);
     return;
   }
+  if (strcmp(s, "RAM?") == 0) {
+    RamWatchForceReport(); // l_ram_watch.ino
+    return;
+  }
   if (strcmp(s, "SENSOR_LOG,START") == 0) {
     StartSensorTelemetry();
     return;
