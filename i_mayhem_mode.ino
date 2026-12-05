@@ -133,6 +133,7 @@ void StopMayhemMultiballMusic() {
 }
 
 void StopMayhemMultiball() {
+  ResetPendingBallSaves();
   StopMayhemMultiballMusic();
   wTrig.trackResume(TRK_THEME);
   multiball = 0;

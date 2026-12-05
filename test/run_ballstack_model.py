@@ -26,6 +26,8 @@ NAMES = [
     'ConfirmTroughLaunch', 'BallDrainTemporarilyBlocked', 'MIV',
     'Ballhandler', 'Ballsave', 'Multiball', 'Tilt', 'StartBallSave',
     'NormalBallSaveDurationMs', 'StartNormalBallSave',
+    'BallSaveActive', 'ResetPendingBallSaves', 'RecordTroughReturns',
+    'UpdateTiltCollection', 'StartUfoCoilPulse', 'UpdateUfoCoilPulse', 'StopUfoCoilPulse',
 ]
 
 
@@ -45,9 +47,10 @@ def generate(source):
     declarations = source[source.index('const uint8_t BALL_DRAIN_CONFIRM_READS'):
                           source.index('// Kapcsolhato, gepjatek kozben is futo CSV-szeru diagnosztika.')]
     functions = [function(source, name) for name in NAMES]
+    functions.append(function((ROOT / 'i_mayhem_mode.ino').read_text(encoding='utf-8'), 'MayhemTroughStable'))
     injected = declarations + '\n' + '\n'.join(f.split('{', 1)[0].strip() + ';' for f in functions)
     injected += '\n' + '\n'.join(functions)
-    return (ROOT / 'test/ballstack_model_runtime.cpp').read_text(encoding='utf-8').replace(
+    return '#include "' + (ROOT / 'ufo_eject_guard.h').as_posix() + '"\n' + (ROOT / 'test/ballstack_model_runtime.cpp').read_text(encoding='utf-8').replace(
         '// ACTUAL_FIRMWARE_FUNCTIONS', injected)
 
 
@@ -64,10 +67,10 @@ MUTATIONS = [
     ('one_return_per_epoch', '    BIS = observed; // egy mintaveteli',
      '    BIS = observed; troughArrivalArmed = LOW; // egy mintaveteli'),
     ('lose_multi_return', '    BIS = observed; // egy mintaveteli', '    BIS++; // egy mintaveteli'),
-    ('require_exact_four', 'ballsaversw == LOW && BIS >= 4 &&', 'ballsaversw == LOW && BIS == 4 &&'),
-    ('multiball_ends_early', 'ballsaversw == LOW && BIS >= 4 &&', 'ballsaversw == LOW && BIS >= 3 &&'),
-    ('save_never_refills', 'if (BIS + BIP > 5) {\n          if (BeginTroughFeedFor(2))',
-     'if (false) {\n          if (BeginTroughFeedFor(2))'),
+    ('require_exact_four', 'pendingBallSaves == 0 && BIS >= 4 &&', 'pendingBallSaves == 0 && BIS == 4 &&'),
+    ('multiball_ends_early', 'pendingBallSaves == 0 && BIS >= 4 &&', 'pendingBallSaves == 0 && BIS >= 3 &&'),
+    ('save_never_refills', 'const boolean refillNeeded = pendingBallSaves != 0 ||\n          (BallSaveActive() && BIS + BIP > TROUGH_BALL_COUNT);',
+     'const boolean refillNeeded = false;'),
     ('ignore_summary_gate', 'firstplay == HIGH && summaryWaitActive == LOW && shoot == 0',
      'firstplay == HIGH && shoot == 0'),
     ('never_release_feed', '      shoot = 0;\n      ConfirmTroughLaunch();',
@@ -75,14 +78,26 @@ MUTATIONS = [
     ('never_rekick', 'else if (AutoKick == HIGH &&', 'else if (false &&'),
     ('forget_launch_witness', 'if (shoot != 0 && closed == HIGH) troughFeedShooterSeen = HIGH;',
      'if (false) troughFeedShooterSeen = HIGH;'),
-    ('premature_last_ball', 'millis() - maxBallSwTimer > 1000', 'millis() - maxBallSwTimer < 1000'),
-    ('forget_last_ball', 'if (BeginTroughFeedFor(4)) {', 'if (false) {'),
-    ('retain_dave_forever', '        if (sidelaneBallsaverSw == HIGH && BIS != 0) {\n          sidelaneBallsaverSw = LOW;\n          if (BeginTroughFeedFor(3))',
-     '        if (sidelaneBallsaverSw == HIGH && BIS != 0) {\n          if (BeginTroughFeedFor(3))'),
+    ('premature_last_ball', 'delayReady = millis() - maxBallSwTimer >= 1000UL;', 'delayReady = millis() - maxBallSwTimer <= 1000UL;'),
+    ('forget_last_ball', 'if (delayReady && BeginTroughFeedFor(reason))', 'if (delayReady && BIP != 5 && BeginTroughFeedFor(reason))'),
+    ('never_match_dave_returns', 'while (returned != 0 && expectedSidelaneReturns != 0)', 'while (false)'),
     ('save_never_expires', 'millis() - ballsavetimer < ballsavetime', 'true'),
-    ('end_while_save_active', '!MayhemOwnsGameLifecycle() && ballsaversw == LOW && shoot == 0 && firstplay == LOW',
-     '!MayhemOwnsGameLifecycle() && shoot == 0 && firstplay == LOW'),
+    ('end_while_save_active', '!MayhemOwnsGameLifecycle() && ballsaversw == LOW && pendingBallSaves == 0 && shoot == 0 && firstplay == LOW',
+     '!MayhemOwnsGameLifecycle() && pendingBallSaves == 0 && shoot == 0 && firstplay == LOW'),
     ('remove_drain_confirmation', 'millis() - bisFiveSince >= BALL_DRAIN_CONFIRM_MS &&', 'true &&'),
+    ('short_delivery_guard', 'BALL_TROUGH_SETTLE_MS = 2000UL', 'BALL_TROUGH_SETTLE_MS = 1200UL'),
+    ('forget_paid_save', '    // Accepted saves are scoped to this ball; only completion/abort clears them.',
+     '    ResetPendingBallSaves();'),
+    ('never_spend_save_credit', 'if (pendingBallSaves != 0) pendingBallSaves--;', 'if (false) pendingBallSaves--;'),
+    ('cycle_counted_rescue', 'shoot == 1 && kick == 0 && !shooterLaneClosed &&\n      troughFeedShooterSeen == LOW && millis() - shoottimer >= 3000UL',
+     'shoot == 1 && kick == 0 && ++shootfail > 300'),
+    ('rollover_kick_bug', 'millis() - kicktimer >= 50UL', 'millis() - 50 > kicktimer'),
+    ('late_save_expiry', '   Ballsave(); // Expire before any refill decision, not at the end of the frame.',
+     '   /* expiry postponed to the end of the frame */'),
+    ('no_tilt_ufo_release', 'now - ufoCoilPulseStartedAt >= UFO_EJECT_REARM_MS) StartUfoCoilPulse();',
+     'false) StartUfoCoilPulse();'),
+    ('no_tilt_auto_launch', '        AutoKick = HIGH;\n        AbortMunchiesForService();',
+     '        AutoKick = LOW;\n        AbortMunchiesForService();'),
 ]
 
 

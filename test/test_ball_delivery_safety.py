@@ -12,7 +12,7 @@ GUARD = (ROOT / "e_coil_guard.ino").read_text(encoding="utf-8")
 
 class BallDeliverySafetyTests(unittest.TestCase):
     def test_trough_feed_uses_virtual_count_and_settle_window(self):
-        self.assertIn("BALL_TROUGH_SETTLE_MS = 1200UL", MAIN)
+        self.assertIn("BALL_TROUGH_SETTLE_MS = 2000UL", MAIN)
         self.assertIn("boolean troughMeasurementInhibited = LOW;", MAIN)
         begin = re.search(
             r"boolean BeginTroughFeed\(\) \{(.*?)\n\}", MAIN, re.DOTALL
@@ -41,13 +41,12 @@ class BallDeliverySafetyTests(unittest.TestCase):
         self.assertIn("ObserveTroughShooter(shooterLaneClosed);", handler)
         self.assertRegex(handler, r"kick = 0;\s*shoot = 0;\s*ConfirmTroughLaunch\(\);")
 
-    def test_dave_lane_save_still_feeds_immediately(self):
-        self.assertRegex(
-            MAIN,
-            r"if \(sidelaneBallsaverSw == HIGH && BIS != 0\) \{\s*"
-            r"sidelaneBallsaverSw = LOW;\s*"
-            r"if \(BeginTroughFeedFor\(3\)\)",
-        )
+    def test_dave_save_is_queued_before_expiry_and_spent_only_on_feed(self):
+        handler = MAIN.split("void Ballhandler() {", 1)[1].split("\n}", 1)[0]
+        self.assertLess(handler.index("if (sidelaneBallsaverSw == HIGH)"), handler.index("Ballsave();"))
+        self.assertIn("expectedSidelaneReturns++", handler)
+        self.assertIn("if (delayReady && BeginTroughFeedFor(reason))", handler)
+        self.assertIn("if (pendingBallSaves != 0) pendingBallSaves--;", handler)
 
     def test_drain_requires_armed_stable_full_trough(self):
         self.assertIn("BALL_DRAIN_CONFIRM_MS = 400UL", MAIN)

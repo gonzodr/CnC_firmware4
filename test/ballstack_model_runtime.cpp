@@ -26,10 +26,15 @@ boolean shoot=LOW, ufoWheelWaiting=LOW, serviceAbortActive=LOW;
 int kick=0, ufoshoot=0;
 unsigned long shoottimer=0, shoottimer2=0, ufoDetectStartedAt=0, serviceAbortFullSince=0;
 uint16_t analogThreshold[6]={30,30,30,30,30,100};
-constexpr int PIN_A0=0,PIN_A1=1,PIN_A2=2,PIN_A3=3,PIN_A4=4,PIN_A12=12;
+constexpr int PIN_A0=0,PIN_A1=1,PIN_A2=2,PIN_A3=3,PIN_A4=4,PIN_A5=5,PIN_A12=12;
 constexpr int shooterLaneSwitch=13,ballShooterButton=14,ballTroughCoil=15,shooterlaneCoil=16;
 constexpr int leftFlipperBat=17,rightFlipperBat=18,leftSlingshotCoil=19,rightSlingshotCoil=20;
 constexpr int pop1Coil=21,pop2Coil=22,pop3Coil=23;
+constexpr int ufoCoil=24;
+constexpr unsigned long UFO_COIL_PULSE_MS=50;
+bool ufoCoilPulseActive=false;
+unsigned long ufoCoilPulseStartedAt=0;
+UfoEjectGuard ufoEjectGuard;
 constexpr int LED_BALLSAVE=0,HURRY_ZONE_BALLSAVE=0,GAME_COOP=1,GAME_QUICK=2;
 constexpr int TRK_VO_CHONG_EXTRA_BALL_A=1,TRK_CHEECHYEAH=2,TRK_VO_CHEECH_BALL_LAUNCH_A=3;
 constexpr int TRK_VO_CHEECH_BALL_SAVE_A=4,TRK_MISSU=5,TRK_LARDASS=6,TRK_BIGJOINT=7,TRK_THEME=8;
@@ -65,7 +70,10 @@ void Initlights(){} void inittable(){} void Score(int,int){}
 void SendPartyState(){} void SendData(){} void weedmetersend(){} void RestorePartyShotsForPlayer(){}
 uint8_t ProgressOwner(){return 1;} uint8_t ScoreOwner(){return 1;}
 void StartFullBakedEffect(int,int,bool){} void StopFullBakedEffect(){}
-void StopUfoCoilPulse(){} void RunLightEffect(){}
+void RunLightEffect(){}
+void AbortMunchiesForService(){munchies=false;}
+void FinishMayhemStage(boolean){BIP=0;ballsaversw=false;}
+void MayhemUpdate(){}
 void Blinktimer(){ if(clockNow-blinkPrev>=1000){blinkPrev=clockNow;BallReadState=!BallReadState;} }
 
 // Bins are physical facts; unlike BIS, a command does not move a ball.
@@ -73,7 +81,7 @@ enum Bin { R,D,L,P,H,C };
 struct Event { unsigned long at; int from,to; };
 int physical[6]={5,0,0,0,0,0};
 std::vector<Event> events;
-bool outputs[24]={},manual=true,tiltSwitch=false;
+bool outputs[25]={},manual=true,tiltSwitch=false;
 int feedCommands=0,launchCommands=0,nextMessages=0,endMessages=0;
 int feedDelay=20,laneDelay=170,launchDelay=70,returnDelay=200,weakLaunches=0;
 bool plantEnabled=true,noisy=false,edgeBounce=false;
@@ -117,7 +125,7 @@ void updatePlant(){
   if(noisy&&clockNow-transitionAt<30&&rng()%4==0)adc[i]=i<physical[R]?260:2;
  }
 }
-int AnalogSensorReadStable(int pin){return adc[pin];}
+int AnalogSensorReadStable(int pin){return pin==PIN_A5?(physical[H]?2:400):adc[pin];}
 int SimDigitalRead(int pin){
  if(pin==ballShooterButton)return manual?LOW:HIGH;
  if(pin==PIN_A12)return tiltSwitch?LOW:HIGH;
@@ -125,7 +133,7 @@ int SimDigitalRead(int pin){
 }
 extern boolean summaryWaitActive;
 void digitalWrite(int pin,int value){
- if(pin<0||pin>=24)return;
+ if(pin<0||pin>=25)return;
  bool rising=value&&!outputs[pin];outputs[pin]=value;
  if(!rising||!plantEnabled)return;
  if(pin==ballTroughCoil){
@@ -141,6 +149,7 @@ void digitalWrite(int pin,int value){
   launchCommands++;log("kick");
   if(physical[L]){if(weakLaunches)weakLaunches--;else later(L,P,launchDelay);}
  }
+ if(pin==ufoCoil&&physical[H])later(H,P,70);
 }
 // Inserted functions reference summaryWaitActive, declared in the actual globals.
 // A forward declaration is sufficient for the plant permission check above.
@@ -162,7 +171,8 @@ void reset(int stored,int play=0,int held=0,int lane=0){
  clockNow=10000;blinkPrev=0;randomState=1;
  physical[R]=stored;physical[D]=0;physical[L]=lane;physical[P]=play;physical[H]=held;
  physical[C]=5-stored-play-held-lane;
- events.clear();errors.clear();trace.clear();std::fill(outputs,outputs+24,false);
+ events.clear();errors.clear();trace.clear();std::fill(outputs,outputs+25,false);
+ ufoCoilPulseActive=false;ufoCoilPulseStartedAt=0;ufoEjectGuard.reset();
  plantEnabled=false;noisy=edgeBounce=false;manual=true;tiltSwitch=false;tiltBudget=0;
  feedDelay=20;laneDelay=170;launchDelay=70;returnDelay=200;weakLaunches=0;
  feedCommands=launchCommands=nextMessages=endMessages=0;
@@ -184,7 +194,10 @@ void save(unsigned long duration){StartBallSave(duration);}
 void frame(int dt=10){
  updatePlant();
  int beforeNext=nextMessages+endMessages;
- if(intmon==0&&!munchies){Multiball();Ballhandler();Ballsave();}
+ if(intmon==0){
+  if(ballTilted)UpdateTiltCollection();
+  else if(!munchies){Multiball();Ballhandler();Ballsave();}
+ }
  if(nextMessages+endMessages>beforeNext){
   if(physical[R]!=5||physical[D]||physical[L]||physical[P]||physical[H]||physical[C])fail("premature_ball_end");
  }
@@ -277,6 +290,22 @@ void fixedCases(){
  move(P,C);later(C,R,returnDelay);sidelaneBallsaverSw=true;runFor(6000);
  require(feedCommands==1&&physical[P]==1,"dave_not_exactly_one_replacement");result("dave_early_return");
 
+ reset(4,1);AutoKick=true;manual=false;save(500);
+ move(P,C);later(C,R,3000);sidelaneBallsaverSw=true;runFor(7000);
+ require(feedCommands==1&&physical[P]==1&&pendingBallSaves==0&&expectedSidelaneReturns==0,
+         "late_dave_return_double_counted");result("dave_return_after_expiry");
+
+ reset(2,3);BIP=3;multiball=2;AutoKick=true;manual=false;save(1500);
+ move(P,C);later(C,R,5000);sidelaneBallsaverSw=true;runFor(1000);
+ move(P,C);later(C,R,5000);sidelaneBallsaverSw=true;runFor(8000);
+ require(feedCommands==2&&physical[P]==3&&pendingBallSaves==0&&expectedSidelaneReturns==0,
+         "two_dave_saves_lost_or_duplicated");result("two_dave_saves_across_expiry");
+
+ reset(2,2,0,1);BIP=3;multiball=2;AutoKick=true;manual=false;save(1000);
+ drain(2,70);runFor(8000);
+ require(feedCommands==2&&physical[P]==3&&pendingBallSaves==0,
+         "queued_generic_saves_lost_at_expiry");result("generic_saves_wait_for_lane_across_expiry");
+
  // A feed and an old return can hide the lower-count observation entirely.
  reset(4,0);AutoKick=true;save(20000);sidelaneBallsaverSw=true;returnDelay=40;later(C,R,returnDelay);
  runFor(6000);require(feedCommands==1&&physical[P]==1,"overlap_missed_baseline_stalled");result("overlap_hidden_departure");
@@ -288,7 +317,7 @@ void fixedCases(){
  // Explicitly separate proposed entitlement semantics from unconditional safety.
  reset(3,1,0,1);BIP=2;AutoKick=true;manual=false;save(400);
  move(P,C);later(C,R,900);sidelaneBallsaverSw=true;
- runFor(250);require(sidelaneBallsaverSw,"blocked_dave_request_consumed");result("policy_dave_pending",true);
+ runFor(250);require(pendingBallSaves==1,"blocked_dave_request_consumed");result("policy_dave_pending",true);
  runFor(500);manual=true;runFor(5000);
  require(feedCommands==1&&physical[P]==2,"accepted_save_lost_at_deadline");result("policy_dave_deadline",true);
 
@@ -340,14 +369,20 @@ void fixedCases(){
 
  // Native Tilt is allowed bounded time, with real plant updates in delay().
  reset(4,1);later(P,C,200);later(C,R,400);tiltWarnings=3;tiltBudget=clockNow+5000;
- try{Tilt();}catch(const std::exception&e){fail(e.what());}
+ try{Tilt();tiltBudget=0;runFor(4500);}catch(const std::exception&e){fail(e.what());}
  require(BIS==5,"tilt_normal_not_collected");result("tilt_normal");
  reset(4,0,1);tiltWarnings=3;tiltBudget=clockNow+5000;
- try{Tilt();}catch(const std::exception&e){fail(e.what());}
+ try{Tilt();tiltBudget=0;runFor(1500);if(physical[P])drain(physical[P]);runFor(2500);}catch(const std::exception&e){fail(e.what());}
+ require(physical[R]==5&&nextMessages==1,"tilt_held_ufo_not_collected");
  result("tilt_held_ufo");
- reset(4,0,0,1);tiltWarnings=3;tiltBudget=clockNow+5000;
- try{Tilt();}catch(const std::exception&e){fail(e.what());}
+ reset(4,0,0,1);manual=false;tiltWarnings=3;tiltBudget=clockNow+5000;
+ try{Tilt();tiltBudget=0;runFor(1500);if(physical[P])drain(physical[P]);runFor(2500);}catch(const std::exception&e){fail(e.what());}
+ require(physical[R]==5&&nextMessages==1,"tilt_shooter_not_collected");
  result("tilt_occupied_shooter");
+
+ reset(4,1);mayhem=true;manual=false;tiltWarnings=3;Tilt();drain(1);runFor(2500);
+ require(!ballTilted&&physical[R]==5&&!feedCommands,"mayhem_tilt_kept_collection_ownership");
+ result("tilt_mayhem_collection_release");
 }
 
 void randomized(int seeds,bool held){
@@ -366,7 +401,9 @@ void randomized(int seeds,bool held){
   }
   // End protection deliberately; drain all existing and in-flight balls fairly.
   ballsaversw=false;sidelaneBallsaverSw=false;ballsavetimer=0;
-  for(int round=0;round<12;round++){
+  // Up to five already-earned replacements remain owed at expiry. Allow their
+  // serialized delivery (roughly 3 s each) plus return/confirmation time.
+  for(int round=0;round<20;round++){
    if(physical[P])drain(physical[P]);
    runFor(1000,5+rng()%26);if(nextMessages)break;
   }
@@ -398,7 +435,9 @@ void physicalMatrix(){
    BIP=goal;mayhem=goal==0;AutoKick=true;manual=false;
    multiball=goal>1?goal-1:0;noisy=profile==1;randomState=1+cells;
    laneDelay=profile?1900:170;
-   if(d){shoot=true;shoottimer=clockNow-100;later(D,L,laneDelay);}
+   if(d){shoot=true;shoottimer=clockNow-100;
+    troughMeasurementInhibited=true;troughMeasurementInhibitAt=shoottimer;
+    later(D,L,laneDelay);}
    for(int i=0;i<c;i++)later(C,R,100+i*70);
    if(h)later(H,P,1500);
    if(protectedPlay)save(30000);

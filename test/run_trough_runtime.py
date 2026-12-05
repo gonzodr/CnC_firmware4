@@ -33,6 +33,7 @@ names = ["ResetBallDrainQualification", "ResetTroughSensorFilters",
 names += ["SendTroughSafetyState", "LatchTroughSafetyFault", "ServiceTroughSafety",
           "RecoverTroughAfterService", "BeginTroughFeed", "BeginTroughFeedFor",
           "BallDrainTemporarilyBlocked", "ObserveTroughShooter", "ConfirmTroughLaunch"]
+names += ["BallSaveActive", "ResetPendingBallSaves", "RecordTroughReturns"]
 if "boolean TroughSensorsSettled(" in source:
     names.append("TroughSensorsSettled")
 globals_start = source.index("const uint8_t BALL_DRAIN_CONFIRM_READS")
@@ -48,6 +49,9 @@ int BIS=4;
 bool BallReadState=false;
 int multiball=1;
 bool ballsaversw=false;
+bool ballTilted=false, sidelaneBallsaverSw=false;
+int BIP=1;
+unsigned long ballsavetimer=0,ballsavetime=10000;
 unsigned long clockNow=0, blinkPrev=0;
 unsigned long millis() { return clockNow; }
 int adc[5]={0,0,0,0,900};
@@ -93,7 +97,7 @@ condition_start = source.index("if (BIS == 5 && bisFiveReads >= BALL_DRAIN_CONFI
 condition_end = source.index(") {", condition_start)
 condition = source[condition_start + 4:condition_end]
 code += "\nbool ready() { return " + condition + "; }\n"
-multi_start = source.index("if (multiball != 0 && ballsaversw == LOW && BIS >= 4")
+multi_start = source.index("if (multiball != 0 && ballsaversw == LOW && pendingBallSaves == 0 && BIS >= 4")
 multi_end = source.index(") {", multi_start)
 code += "\nbool multiReady() { return " + source[multi_start + 4:multi_end] + "; }\n"
 code += '''
@@ -253,7 +257,7 @@ int main() {
   assert(shoot && shooterClosed && !troughFeedBaselinePending && troughArrivalArmed);
   assert(!BeginTroughFeedFor(2)); // Occupied lane still prohibits another feed.
   shoot=LOW; shooterClosed=false; ConfirmTroughLaunch();
-  stable(5,1500); // Fast legitimate return during ball-save.
+  stable(5,2200); // Fast return plus the delivery guard and drain qualification.
   assert(!troughSafetyFaultLatched && BIS==5 && ready() && BeginTroughFeedFor(2));
 
   // A return can coincide with a feed, hiding the intermediate trough count.
@@ -265,15 +269,15 @@ int main() {
   assert(troughFeedBaselinePending && !troughSafetyFaultLatched);
   shoot=LOW; shooterClosed=false; ConfirmTroughLaunch();
   assert(!troughFeedBaselinePending && troughArrivalArmed);
-  stable(5,1600);
+  stable(5,2200);
   assert(!troughSafetyFaultLatched && ready() && BeginTroughFeedFor(2));
 
   // Three-ball top-up, actual shooter occupancy on EACH feed, then drains.
   setup(5); clockNow=80000; stable(5,1000);
   for(int target=4;target>=2;--target) {
     assert(BeginTroughFeedFor(2));
-    shooterClosed=true; ObserveTroughShooter(HIGH); stable(target,1000);
-    shoot=LOW; shooterClosed=false; ConfirmTroughLaunch(); stable(target,500);
+    shooterClosed=true; ObserveTroughShooter(HIGH); stable(target,1500);
+    shoot=LOW; shooterClosed=false; ConfirmTroughLaunch(); stable(target,700);
     assert(!troughSafetyFaultLatched && BIS==target);
   }
   ballsaversw=LOW; multiball=1;

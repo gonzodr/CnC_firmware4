@@ -51,7 +51,7 @@ védelem alatt már jelzett DAVE-mentés nem veszhet el átmeneti tiltás vagy
 későbbi lejárat miatt. A középső drain elvesztési időpontját a firmware
 önmagában nem ismeri; abból nem készítünk megfigyelhetetlen követelményt.
 
-A 20 mutáció csak ideiglenes forrásmásolatot módosít. Mutáns csak akkor
+A 28 mutáció csak ideiglenes forrásmásolatot módosít. Mutáns csak akkor
 „killed”, ha legalább egy **eredetileg sikeres** ellenőrzés elbukik vele;
 a már ismert hibák nem növelik a mutációs eredményt. A túlélő mutáns
 jelenthet redundáns feltételt vagy hiányzó megkülönböztető tesztet;
@@ -68,6 +68,40 @@ A firmware alrendszerenkénti refaktorjához: minden változtatás után a
 tesztpadi Mega SIM-demója ugyanazt a soros eseménysort kell adja, mint a
 `golden_demo.events.txt` referencia. Ha a diff üres, a refaktor
 bizonyítottan megőrizte a viselkedést.
+
+## Ballstack javítás: mentési igények és begyűjtés
+
+A DAVE-esemény és a minősített tár-visszatérés megszerzett mentési igényt
+hozhat létre. A közös kiadási ág sikeres induláskor költ el egy igényt;
+a mentési idő lejárata csak az új jogosultságokat tiltja. A külön
+`expectedSidelaneReturns` számláló párosítja az előre kért DAVE-cseréhez
+később beérkező golyót, így ugyanaz a veszteség nem kap két cserét.
+Az igények új labdánál, új játéknál, tilt, szerviz és Mayhem-begyűjtés
+kezdetén törlődnek. Az időzítő nulláról indulásának korábbi inaktív
+jelentése változatlan.
+
+A tár visszatéréseinek könyvelése a kilövősáv/UFO átmeneti tiltása alatt
+is folytatódik, ha már van igazolt kiadási alapállapot. A tiltás továbbra
+is megakadályozza a téves labdavéget. Az általános utánpótlás mindig
+figyelembe veszi a célgolyószámot; egy teljes tár nem jelent öt mentési
+igényt egygolyós játékban.
+
+A kiadások közötti mechanikai védelmi idő 2 s (korábban 1,2 s); ez a
+1,9 s-os lassú adagolás és visszagurulás együttes tesztesetét is lefedi.
+Ez véges mechanikai feltételezés, nem tetszőleges ideig a pályán kívül
+rekedt golyó felismerése. Az első kiadás nem kap 2 s-os késleltetést;
+a következő kiadás és a drain várja meg ezt az időt. A kézi újrapróbálás
+legalább 3 s elteltével, csak olyan kiadáshoz adhat új impulzust, amelynél
+még egyáltalán nem láttunk kilövősáv-kontaktust. Egy foglalt sáv és egy
+gyenge kilövés nem indít új tárimpulzust.
+
+Tiltkor a főciklus a már kiadott golyókat gyűjti: új tárkiadás nincs,
+a kilövősáv automatikusan ürül, az UFO 50 ms-os impulzusokkal, legalább
+3 s-os újrapróbálási szünettel enged el. A karok azonnal lekapcsolnak.
+A normál körvégi bónuszkezelés, illetve a Mayhem saját játékosváltása
+marad az életciklus tulajdonosa. A kilövőimpulzus eltelt időt használ,
+így `millis()`-átfordulás és cikluskihagyás együtt sem hagyja benn a
+kilövés állapotát.
 
 ## Flipperkarok játékállapot szerinti tiltása
 
@@ -249,11 +283,11 @@ minimum scan interval, idle traffic and stop/restart behavior.
 
 ### Latched accounting safety and post-feed baseline
 
-Every trough feed now requires a fresh physical/trusted match. Feeding
+Every trough feed requires a fresh physical/trusted match. Feeding
 sets `feed_baseline_pending`. Departure is observed during feeding too,
 including while the ball waits on the closed shooter switch. Once the
 trough pulse is over, a confirmed matching lower count can establish the
-baseline even inside the 1200 ms return/drain inhibition window. Filtering
+baseline even inside the 2000 ms return/drain inhibition window. Filtering
 is retained when that window ends instead of erasing departure evidence.
 
 When a very fast return or overlapping Dave save hides the intermediate
@@ -294,8 +328,8 @@ service/new-game recovery, closed-shooter departure measurement, fast
 ball-save, overlapping Dave return and three-ball top-up followed by
 multiball-end/final-drain. Lifecycle tests run with the current 30 ADC
 ballstack default; the historical 57/34/48 trace retains its original
-100 ADC threshold. The tilt wait exits on a
-latched fault so serial reporting and service controls remain accessible.
+100 ADC threshold. Tilt collection now runs without a blocking wait, using the common shooter
+handler and bounded UFO pulses. Serial/status and service controls stay alive.
 
 Run `python test/run_trough_runtime.py` (GCC, Clang or Visual Studio 2022
 Community). It compiles the actual firmware trough functions and decision

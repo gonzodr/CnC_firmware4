@@ -40,6 +40,7 @@ unsigned long score[5] = {};
 int outputs[2] = {HIGH, HIGH}, entries = 0;
 void digitalWrite(int pin, int value) { outputs[pin] = value; }
 void MIV(boolean) {} void SendData() {} void PlayBakedEffectOnce(uint8_t) {}
+void ResetPendingBallSaves() {}
 boolean StartWeedMultiball(uint8_t stage, uint8_t context) {
   assert(context == WEED_MB_FROM_CHALLENGE);
   entries++;

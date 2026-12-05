@@ -634,10 +634,11 @@ unsigned long bisFiveSince = 0;
 unsigned long bisBelowFiveSince = 0;
 boolean ballDrainArmed = LOW;
 // A tartekercs megloki az osszes bent ulo golyot. Az impulzus utan az
-// infrak atmenetileg ujra 5-ot is mutathatnak, mikozben a kiadott golyo mar
-// a palyan van. Ilyenkor a virtualis BIS-- ervenyes, es a merest csak a
-// mechanika rendezodesi ideje utan kapcsoljuk vissza.
-const unsigned long BALL_TROUGH_SETTLE_MS = 1200UL;
+// infrak atmenetileg rendezetlen mintat mutathatnak. A szures tovabb fut,
+// de uj kiadas/drain csak a mechanika rendezodesi ideje utan engedelyezett.
+// Also serialize feeds across a slow delivery + an unrelated lane rollback.
+// Normal delivery must reach the lane within this 2 s mechanical envelope.
+const unsigned long BALL_TROUGH_SETTLE_MS = 2000UL;
 boolean troughMeasurementInhibited = LOW;
 unsigned long troughMeasurementInhibitAt = 0;
 // A GUI 8 masodperces ball-end summaryja mondja meg, mikor valthatunk vissza
@@ -692,6 +693,8 @@ boolean troughFaultReported = LOW;
 boolean troughSafetyFaultLatched = LOW;
 boolean troughFeedBaselinePending = LOW;
 boolean troughFeedShooterSeen = LOW;
+uint8_t pendingBallSaves = 0;
+uint8_t expectedSidelaneReturns = 0;
 unsigned long troughSafetyLastReportAt = 0;
 const unsigned long TROUGH_SAFETY_REPORT_MS = 2000UL;
 
@@ -1264,7 +1267,10 @@ void loop() {
   if (intmon == LOW) {
     if (PollGameplayServiceEntry()) return;
     StandaloneMunchiesUpdate();
-    if (StandaloneMunchiesOwnsGameLoop()) {
+    if (ballTilted == HIGH) {
+      UpdateTiltCollection();
+    }
+    else if (StandaloneMunchiesOwnsGameLoop()) {
       // A standalone challenge sajat lifecycle-ja alatt nincs fizikai
       // golyojatek; ugyanaz a MunchiesUpdate kezeli a cabinet inputot.
       if (MunchiesOwnsGameLoop()) MunchiesUpdate();
@@ -1385,6 +1391,7 @@ void ResetTroughSensorFilters() {
 }
 
 void ResetTrustedTroughForNewGame() {
+  ResetPendingBallSaves();
   BIS = 0;
   trustedTroughInitialized = LOW;
   troughArrivalArmed = LOW;
@@ -1567,6 +1574,7 @@ boolean RecoverTroughAfterService() {
       SimDigitalRead(shooterLaneSwitch) == LOW) return false;
   // Deliberate service abort + a confirmed full rack is a controlled reset.
   BIS = TROUGH_BALL_COUNT;
+  ResetPendingBallSaves();
   trustedTroughInitialized = HIGH;
   troughSafetyFaultLatched = LOW;
   troughFeedBaselinePending = LOW;
@@ -1637,11 +1645,6 @@ void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
     return;
   }
 
-  if (troughArrivalArmed == HIGH && BallDrainTemporarilyBlocked()) {
-    // A stabil novekedeset megorizzuk; amint a VUK/shooter/feed blokk
-    // megszunik, ugyanez a megerositett minta ujra ide jut es elfogadhato.
-    return;
-  }
   if (troughFeedBaselinePending == HIGH) {
     // A fast return may hide the intermediate count. Wait for this feed's
     // shooter/launch evidence; a missing snapshot is not an inventory fault.
@@ -1649,7 +1652,9 @@ void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
     return;
   }
   if (troughArrivalArmed == HIGH) {
+    const uint8_t returned = observed - BIS;
     BIS = observed; // egy mintaveteli ablakban tobb multiball is visszaerhet
+    RecordTroughReturns(returned);
     // Ez egy feed-epoch engedelye, nem one-shot flag: gyors 2->3->4 vagy
     // kozvetlen 2->4 visszateresnel minden monoton novekedes ervenyes.
     // Csak a kovetkezo BeginTroughFeed() torli.
@@ -1812,9 +1817,34 @@ void SensorTelemetryPoll() {
   }
 }
 
-// A tarbol kiadott golyot azonnal levonjuk. A kovetkezo 1,2 masodpercben a
-// tar infrainak mozgasat nem vesszuk figyelembe; ezalatt a fizikai golyok
-// visszagurulhatnak es ujrarendezodhetnek a sorban.
+boolean BallSaveActive() {
+  return ballsaversw == HIGH && ballsavetimer != 0 && BIP > 0 &&
+         ballTilted == LOW && millis() - ballsavetimer < ballsavetime;
+}
+
+void ResetPendingBallSaves() {
+  pendingBallSaves = 0;
+  expectedSidelaneReturns = 0;
+  sidelaneBallsaverSw = LOW;
+}
+
+void RecordTroughReturns(uint8_t returned) {
+  // An early Dave replacement already paid for its eventual rack arrival.
+  while (returned != 0 && expectedSidelaneReturns != 0) {
+    returned--;
+    expectedSidelaneReturns--;
+  }
+  if (BallSaveActive()) {
+    const int missing = BIS + BIP + expectedSidelaneReturns - TROUGH_BALL_COUNT;
+    while (returned != 0 && pendingBallSaves < TROUGH_BALL_COUNT &&
+           pendingBallSaves < missing) {
+      pendingBallSaves++;
+      returned--;
+    }
+  }
+}
+
+// Reserve stock once. Retry pulses never reserve a second ball.
 boolean BeginTroughFeed() {
   if (shoot != 0 || trustedTroughInitialized == LOW || BIS <= 0) return false;
   if (troughMeasurementInhibited == HIGH || kick != 0 ||
@@ -1853,8 +1883,8 @@ void ObserveTroughShooter(boolean closed) {
 }
 
 void ConfirmTroughLaunch() {
-  // Only called after a physical 50 ms kick. A re-kick without a new feed
-  // cannot create fresh arrival credit: consume the feed witness once.
+  // Called after the 50 ms output command, not proof of physical launch.
+  // Lane occupancy and the delivery guard still veto feeds/drain decisions.
   if (troughFeedShooterSeen == HIGH && trustedTroughInitialized == HIGH &&
       troughSafetyFaultLatched == LOW && BIS < TROUGH_BALL_COUNT) {
     troughFeedBaselinePending = LOW;
@@ -1877,6 +1907,14 @@ boolean BallDrainTemporarilyBlocked() {
 
 void Ballhandler() {
    boolean ballSaveFeedStarted = LOW;
+   // Dave was qualified when the contact was observed. Expiry cannot revoke it.
+   if (sidelaneBallsaverSw == HIGH) {
+     sidelaneBallsaverSw = LOW;
+     if (expectedSidelaneReturns < TROUGH_BALL_COUNT) expectedSidelaneReturns++;
+     if (pendingBallSaves < TROUGH_BALL_COUNT &&
+         pendingBallSaves < BIS + BIP + expectedSidelaneReturns - TROUGH_BALL_COUNT) pendingBallSaves++;
+   }
+   Ballsave(); // Expire before any refill decision, not at the end of the frame.
    if (summaryWaitActive == HIGH &&
        millis() - summaryWaitStartedAt >= SUMMARY_WAIT_TIMEOUT_MS) {
      summaryWaitActive = LOW;
@@ -1890,7 +1928,7 @@ void Ballhandler() {
     //// Firstball
     ////////////////
 
-    if (firstplay == HIGH && summaryWaitActive == LOW && shoot == 0 &&
+    if (ballTilted == LOW && firstplay == HIGH && summaryWaitActive == LOW && shoot == 0 &&
         BIS == 5 && TroughTrustedPhysicalMatch()) {
       if (BIS + BIP > 5) {
         if (!BeginTroughFeedFor(1)) return;
@@ -1916,79 +1954,30 @@ void Ballhandler() {
     //// Ballsave
     ////////////////
 
-    if (ballsaversw == HIGH && shoot == 0) {
-      MIV(HIGH);
-      if (BIP != 5) {
-        if (BIS + BIP > 5) {
-          if (BeginTroughFeedFor(2)) {
-            ballSaveFeedStarted = HIGH;
-            TriggerHurryHit(HURRY_ZONE_BALLSAVE);
-            if (firstplay == LOW) {
-              startmus = LOW;
-            }
-          }
-        }
-        if (sidelaneBallsaverSw == HIGH && BIS != 0) {
-          sidelaneBallsaverSw = LOW;
-          if (BeginTroughFeedFor(3)) {
-            // Dave lane may request a save, but cannot bypass departure
-            // confirmation or clear a latched accounting fault.
-            ballSaveFeedStarted = HIGH;
-            TriggerHurryHit(HURRY_ZONE_BALLSAVE);
-            if (firstplay == LOW) {
-              startmus = LOW;
-            }
-          }
-        }
-      }
-      // SpaceCoke (BIP == 5): az utolso tarolt golyot NEM azonnal lokjuk ki,
-      // hanem 1 mp varakozas utan (maxBallSw) - a gepben futott verziobol
-      // atveve, a forditott idozites-feltetel javitasaval
-      if (BIP == 5) {
-        if (BIS + BIP > 5) {
-          if (BIS > 1 && BeginTroughFeedFor(4)) {
-            maxBallSw = LOW;
-            troughExpectedSidelaneArrival = LOW;
-            TriggerHurryHit(HURRY_ZONE_BALLSAVE);
-            if (firstplay == LOW) {
-              startmus = LOW;
-            }
-          }
-          if (BIS == 1 && maxBallSw == LOW) {
+    if (ballTilted == LOW && shoot == 0 && BIP > 0) {
+      const boolean refillNeeded = pendingBallSaves != 0 ||
+          (BallSaveActive() && BIS + BIP > TROUGH_BALL_COUNT);
+      if (!refillNeeded) maxBallSw = LOW;
+      if (refillNeeded && BIS > 0) {
+        boolean delayReady = HIGH;
+        if (BIP == 5 && BIS == 1) {
+          if (maxBallSw == LOW) {
             maxBallSw = HIGH;
             maxBallSwTimer = millis();
-            troughExpectedSidelaneArrival = LOW;
           }
+          delayReady = millis() - maxBallSwTimer >= 1000UL;
         }
-        if (sidelaneBallsaverSw == HIGH && BIS != 0) {
-          sidelaneBallsaverSw = LOW;
-          if (BIS > 1 && BeginTroughFeedFor(3)) {
-            maxBallSw = LOW;
-            troughExpectedSidelaneArrival = LOW;
-            TriggerHurryHit(HURRY_ZONE_BALLSAVE);
-            if (firstplay == LOW) {
-              startmus = LOW;
-            }
-          }
-          if (BIS == 1 && maxBallSw == LOW) {
-            maxBallSw = HIGH;
-            maxBallSwTimer = millis();
-            troughExpectedSidelaneArrival = HIGH;
-          }
-        }
-        if (maxBallSw == HIGH && millis() - maxBallSwTimer > 1000) {
-          if (BeginTroughFeedFor(4)) {
-            TriggerHurryHit(HURRY_ZONE_BALLSAVE);
-            if (firstplay == LOW) {
-              startmus = LOW;
-            }
-          }
+        const uint8_t reason = (pendingBallSaves != 0 && expectedSidelaneReturns != 0)
+            ? 3 : ((BIP == 5) ? 4 : 2);
+        if (delayReady && BeginTroughFeedFor(reason)) {
+          if (pendingBallSaves != 0) pendingBallSaves--;
           maxBallSw = LOW;
           troughExpectedSidelaneArrival = LOW;
+          ballSaveFeedStarted = HIGH;
+          TriggerHurryHit(HURRY_ZONE_BALLSAVE);
+          if (firstplay == LOW) startmus = LOW;
         }
       }
-      // Csak a tenyleges, egygolyos ball save kap Cheech-bemondast.
-      // Az elso kiloves es a multiball alatti automatikus visszatoltes nem.
       if (ballSaveFeedStarted == HIGH && firstplay == LOW && multiball == 0) {
         PlaySpeechRange(TRK_VO_CHEECH_BALL_SAVE_A);
       }
@@ -1998,7 +1987,7 @@ void Ballhandler() {
     //// Nextball
     //////////////
 
-    if (!MayhemOwnsGameLifecycle() && ballsaversw == LOW && shoot == 0 && firstplay == LOW) {
+    if (!MayhemOwnsGameLifecycle() && ballsaversw == LOW && pendingBallSaves == 0 && shoot == 0 && firstplay == LOW) {
       if (BIS == 5 && bisFiveReads >= BALL_DRAIN_CONFIRM_READS &&
           millis() - bisFiveSince >= BALL_DRAIN_CONFIRM_MS &&
           ballDrainArmed == HIGH && TroughTrustedPhysicalMatch() &&
@@ -2007,6 +1996,7 @@ void Ballhandler() {
       // csak egy friss, tarbol-kilepett (<5) allapot utan lehessen drain.
       troughMeasurementInhibited = LOW;
       ResetBallDrainQualification();
+      ResetPendingBallSaves();
       DisableFlippers();
         wTrig.stopAllTracks();
         hurryUp = LOW;
@@ -2086,6 +2076,7 @@ void Ballhandler() {
         }
         bonusx = 0;
         bonus = 0;
+        if (ballTilted == HIGH) StopFullBakedEffect();
         ballTilted = LOW;
         SendData();
         if (extraball == 0)
@@ -2172,7 +2163,7 @@ void Ballhandler() {
       // Ha a golyo a gyenge rugas utan rajta marad a kapcsolon, innen
       // szamitva kapjon egy teljes masodpercet az ujrarugasig.
       shooterLaneClosedAt = shooterNow;
-      StartNormalBallSave();
+      if (ballTilted == LOW) StartNormalBallSave();
     }
     else if (AutoKick == HIGH &&
              shooterNow - shooterLaneClosedAt >= SHOOTER_LANE_REKICK_MS &&
@@ -2187,7 +2178,7 @@ void Ballhandler() {
 
   if (kick == 1) {
     digitalWrite(shooterlaneCoil, HIGH);
-    if (millis() - 50 > kicktimer) {
+    if (millis() - kicktimer >= 50UL) {
       digitalWrite(shooterlaneCoil, LOW);
 
       // A tema es a Shooter (ID3) csak az aktualis golyo ELSO kilovesenek
@@ -2205,21 +2196,15 @@ void Ballhandler() {
     }
   }
 
-  // Rescue: ha a kilokes elindult (shoot == 1), de a golyo nem ert a kilovosavba,
-  // a gomb ~3 mp nyomva tartasa ujra kiloki. Jatek kozben (shoot == 0) nem csinal semmit.
-  if (SimDigitalRead(ballShooterButton) == LOW && shoot == 1 && kick == 0){
-    shootfail ++;
-    if (shootfail > 300){
+  // Held-button rescue is timed, and only before ANY lane arrival for this feed.
+  // A rollback or weak kick must never trigger another trough pulse.
+  if (ballTilted == LOW && SimDigitalRead(ballShooterButton) == LOW &&
+      shoot == 1 && kick == 0 && !shooterLaneClosed &&
+      troughFeedShooterSeen == LOW && millis() - shoottimer >= 3000UL) {
     shoottimer = millis();
-    shoottimer2 = millis();
-    shoot = 1;
-    kick = 0;
-    shootfail=0;
-    }
-    }
-  else {
-    shootfail = 0;
+    shoottimer2 = shoottimer;
   }
+
   }
 ///////////////////////////////////
 //// Mesure ballstack infravalue
@@ -2229,7 +2214,7 @@ void MIV(boolean m) {
   if (troughMeasurementInhibited == HIGH) {
     if (millis() - troughMeasurementInhibitAt < BALL_TROUGH_SETTLE_MS) {
       // Suppress return/drain decisions during settling, but do not blind
-      // departure detection for 1.2 s. The trough pulse ends after 50 ms.
+      // departure detection during the guard. The trough pulse ends after 50 ms.
       if (millis() - troughMeasurementInhibitAt >= 100UL) {
         const unsigned long sampleNow = millis();
         SampleTroughSensors(sampleNow, HIGH);
@@ -2296,7 +2281,7 @@ void Ballsave() {
   // kanonikus, rollover-biztos forma: eltelt-e mar a ballsave-ido?
   // A '!= 0' ort azert kell, hogy a be-nem-allitott (0) timer inaktivnak
   // szamitson - pont ugy, ahogy a regi '+30000'-es forma is tette.
-  if (ballsaversw == HIGH && ballsavetimer != 0 && millis() - ballsavetimer < ballsavetime) {
+  if (BallSaveActive()) {
     Blinktimer();
     if (ledState == LOW) {
       leds[LED_BALLSAVE] = CRGB::Black; // x4
@@ -2307,9 +2292,7 @@ void Ballsave() {
   }
   else {
     ballsaversw = LOW;
-    // a sidelane-zaszlot is torolni kell, kulonben ha a mento a felhasznalas
-    // elott jar le, a zaszlo beragad es a KOVETKEZO golyonal fantom-golyot lok ki
-    sidelaneBallsaverSw = LOW;
+    // Accepted saves are scoped to this ball; only completion/abort clears them.
   }
   if (ballsaversw == LOW) {
     leds[LED_BALLSAVE] = CRGB::Black; // x4
@@ -2322,7 +2305,7 @@ void Ballsave() {
 void Multiball() {
   // BIS >= 4: ha ket golyo egy mintaveteli ablakban (1s) folyik le, a BIS 3-rol
   // egybol 5-re ugrik es a == 4 sosem teljesulne -> a multiball beragadna!
-  if (multiball != 0 && ballsaversw == LOW && BIS >= 4 &&
+  if (multiball != 0 && ballsaversw == LOW && pendingBallSaves == 0 && BIS >= 4 &&
       TroughTrustedPhysicalMatch() && !BallDrainTemporarilyBlocked()) {
     if (multiball == 1) {
       wTrig.trackPause(TRK_MUS_STRAWBERRY2);
@@ -2677,6 +2660,7 @@ void DisableGameplayCoilsForService() {
 // progresszt vihetne at. A szerviz/drain sajat valtozoit ez nem erinti.
 void ResetAbortedGameplayState() {
   ResetMayhemForService();
+  ResetPendingBallSaves();
   extraball = 0;
   summaryWaitActive = LOW;
   summaryWaitStartedAt = 0;
@@ -4936,7 +4920,7 @@ void Dave_switch() {
     davearr[1] = 1;
     sltimesw = HIGH;
     sltimer = millis();
-    if (ballsaversw == HIGH) {
+    if (BallSaveActive()) {
         sidelaneBallsaverSw = HIGH;
     }
   }
@@ -4957,7 +4941,7 @@ void Dave_switch() {
     davearr[4] = 1;
     sltimesw = HIGH;
     sltimer = millis();
-    if (ballsaversw == HIGH) {
+    if (BallSaveActive()) {
         sidelaneBallsaverSw = HIGH;
     }
   }
@@ -6779,8 +6763,9 @@ void Tilt() {
       }
     }
 
-    if (tiltWarnings > TILT_WARNINGS_ALLOWED) {
+    if (tiltWarnings > TILT_WARNINGS_ALLOWED && ballTilted == LOW) {
         ballTilted = HIGH;
+        DisableFlippers();
         wTrig.stopAllTracks();
         Serial.println("Tilt");
         wTrig.trackPlayPoly(TRK_TILT1);
@@ -6788,9 +6773,12 @@ void Tilt() {
         wTrig.trackPlayPoly(TRK_TILT3);
         StartFullBakedEffect(11, 1, HIGH); // drainig vegtelen Tilt-feny
         ballsaversw = LOW;
-        digitalWrite(leftFlipperBat, LOW);
-        digitalWrite(rightFlipperBat, LOW);
-        digitalWrite(rightFlipperBat, LOW);
+        ballsavetimer = 0;
+        ResetPendingBallSaves();
+        maxBallSw = LOW;
+        AutoKick = HIGH;
+        AbortMunchiesForService();
+        if (MayhemOwnsGameLifecycle()) FinishMayhemStage(LOW);
         digitalWrite(leftSlingshotCoil, LOW);
         digitalWrite(rightSlingshotCoil, LOW);
         StopUfoCoilPulse();
@@ -6798,21 +6786,40 @@ void Tilt() {
         digitalWrite(pop2Coil, LOW);
         digitalWrite(pop3Coil, LOW);
         digitalWrite(shooterlaneCoil, LOW);
-        // Tilt utan a jatek veget ert: minden kint levo golyo jogosan terhet
-        // vissza, es egy gyors multiball-drainnel is el kell jutnunk az 5-ig.
-        while (BIS != 5 && troughSafetyFaultLatched == LOW) {
-            MIV(HIGH);
-            RunLightEffect();
-            FastLED.show();
-            delay(1000 / UPDATES_PER_SECOND);
-        }
-        // A sensor fault must not trap the main loop in a tilt wait: the
-        // operator needs serial/status and the service controls to recover.
-        StopFullBakedEffect();
+        // The regular loop collects without blocking serial, switches or service.
         // A warning/allapot reset a kovetkezo golyo inittable() rutinjaban
         // tortenik. Addig maradjon reteszelve, nehogy ujra lefusson.
         tiltWarnings = TILT_WARNINGS_ALLOWED;
     }
+}
+
+void UpdateTiltCollection() {
+  DisableFlippers();
+  RunLightEffect();
+  UpdateUfoCoilPulse();
+  const unsigned long now = millis();
+  const int sensor = AnalogSensorReadStable(PIN_A5);
+  if (sensor < analogThreshold[5]) {
+    if (ufoCoilPulseActive == LOW &&
+        now - ufoCoilPulseStartedAt >= UFO_EJECT_REARM_MS) StartUfoCoilPulse();
+  }
+  else if (sensor >= analogThreshold[5] + UFO_RELEASE_HYSTERESIS &&
+           ufoCoilPulseActive == LOW) {
+    ufoshoot = 0;
+    ufoDetectStartedAt = 0;
+    ufoWheelWaiting = LOW;
+  }
+  // The common handler can launch an already issued ball, but tilt gates all
+  // new stock feeds and saves. Its ordinary full-rack path settles the bonus.
+  Ballhandler();
+  if (MayhemOwnsGameLifecycle()) {
+    const boolean collected = MayhemTroughStable();
+    MayhemUpdate();
+    if (collected) {
+      StopFullBakedEffect();
+      ballTilted = LOW; // Next Mayhem player must leave collection ownership.
+    }
+  }
 }
 
 void ResetTiltWarningsForBall() {
