@@ -1,0 +1,436 @@
+// Deterministic physical plant + independent behavioural contracts.
+// Firmware bodies are inserted by run_ballstack_model.py without edits.
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+#include <algorithm>
+#include <string>
+#include <vector>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#define F(x) x
+using boolean = bool;
+constexpr bool LOW=false, HIGH=true;
+unsigned long clockNow=10000, blinkPrev=0;
+unsigned long millis() { return clockNow; }
+int BIS=0, multiball=0;
+bool BallReadState=false, ballsaversw=false;
+int adc[5]={0,0,0,0,0}, sensorLogRaw[6];
+int ball1,ball2,ball3,ball4,ball5;
+int ballPresent1,ballPresent2,ballPresent3,ballPresent4,ballPresent5;
+uint8_t sensorLogRawBIS=0, lastTroughFeedReason=0;
+uint16_t troughFeedSeq=0;
+boolean shoot=LOW, ufoWheelWaiting=LOW, serviceAbortActive=LOW;
+int kick=0, ufoshoot=0;
+unsigned long shoottimer=0, shoottimer2=0, ufoDetectStartedAt=0, serviceAbortFullSince=0;
+uint16_t analogThreshold[6]={30,30,30,30,30,100};
+constexpr int PIN_A0=0,PIN_A1=1,PIN_A2=2,PIN_A3=3,PIN_A4=4,PIN_A12=12;
+constexpr int shooterLaneSwitch=13,ballShooterButton=14,ballTroughCoil=15,shooterlaneCoil=16;
+constexpr int leftFlipperBat=17,rightFlipperBat=18,leftSlingshotCoil=19,rightSlingshotCoil=20;
+constexpr int pop1Coil=21,pop2Coil=22,pop3Coil=23;
+constexpr int LED_BALLSAVE=0,HURRY_ZONE_BALLSAVE=0,GAME_COOP=1,GAME_QUICK=2;
+constexpr int TRK_VO_CHONG_EXTRA_BALL_A=1,TRK_CHEECHYEAH=2,TRK_VO_CHEECH_BALL_LAUNCH_A=3;
+constexpr int TRK_VO_CHEECH_BALL_SAVE_A=4,TRK_MISSU=5,TRK_LARDASS=6,TRK_BIGJOINT=7,TRK_THEME=8;
+constexpr int TRK_MUS_STRAWBERRY2=9,TRK_MUS_ROCKFIGHT=10,TRK_MUS_THAI_STICK=11;
+constexpr int TRK_MUS_LABRADOR=12,TRK_MUS_SPACECOKE=13,TRK_DANGER=14,TRK_MELLOWOUT=15;
+constexpr int TRK_TILT1=16,TRK_TILT2=17,TRK_TILT3=18;
+constexpr unsigned long NORMAL_BALL_SAVE_MS_STANDARD=10000,NORMAL_BALL_SAVE_MS_COOP=5000;
+constexpr unsigned long NORMAL_BALL_SAVE_MS_QUICK=15000,SHOOTER_LANE_REKICK_MS=1000,TILT_SETTLE_MS=750;
+constexpr int TILT_WARNINGS_ALLOWED=2,UPDATES_PER_SECOND=100;
+int BIP=1,ball=1,player=1,numofplayers=1,extraball=0,runningGameMode=0,intmon=0;
+bool firstplay=false,startmus=false,sidelaneBallsaverSw=false,maxBallSw=false;
+bool AutoKick=false,shooterLaneWasClosed=false,hurryUp=false,initlight=false,Inittable=false,ballTilted=false;
+bool tiltContactLatched=false;
+unsigned long tiltOpenSince=0,shooterLaneClosedAt=0,kicktimer=0,maxBallSwTimer=0;
+unsigned long ballsavetimer=0,ballsavetime=10000,highLoopArmT=0;
+int shootfail=0,bonusx=0,bonus=0,multiloopsw=0,BrdgLowActive=0,BrdgHighActive=0,tiltWarnings=0;
+uint8_t jointStack[5]={},beerCredits[5]={};
+unsigned long score[5]={};
+namespace Scoring { const int JOINT_POINTS[3]={},JOINT_BONUS[3]={}; }
+struct CRGB { static constexpr int Black=0,Red=1; };
+int leds[1]={},ledState=0;
+struct WavStub {
+ void trackPlaySolo(int){} void trackPlayPoly(int){} void stopAllTracks(){}
+ void trackPause(int){} void trackLoop(int,int){} void trackResume(int){}
+} wTrig;
+struct FastStub { void show(){} } FastLED;
+bool munchies=false,mayhem=false;
+boolean MunchiesOwnsGameLoop(){return munchies;}
+boolean MayhemOwnsGameLifecycle(){return mayhem;}
+void PlaySpeechRange(int){} void TriggerHurryHit(int){} void PlayBakedEffectOnce(int){}
+void DisableFlippers(){} void StopHurryUpLights(){} void StopHurryUpBakedOverlay(){}
+void Initlights(){} void inittable(){} void Score(int,int){}
+void SendPartyState(){} void SendData(){} void weedmetersend(){} void RestorePartyShotsForPlayer(){}
+uint8_t ProgressOwner(){return 1;} uint8_t ScoreOwner(){return 1;}
+void StartFullBakedEffect(int,int,bool){} void StopFullBakedEffect(){}
+void StopUfoCoilPulse(){} void RunLightEffect(){}
+void Blinktimer(){ if(clockNow-blinkPrev>=1000){blinkPrev=clockNow;BallReadState=!BallReadState;} }
+
+// Bins are physical facts; unlike BIS, a command does not move a ball.
+enum Bin { R,D,L,P,H,C };
+struct Event { unsigned long at; int from,to; };
+int physical[6]={5,0,0,0,0,0};
+std::vector<Event> events;
+bool outputs[24]={},manual=true,tiltSwitch=false;
+int feedCommands=0,launchCommands=0,nextMessages=0,endMessages=0;
+int feedDelay=20,laneDelay=170,launchDelay=70,returnDelay=200,weakLaunches=0;
+bool plantEnabled=true,noisy=false,edgeBounce=false;
+uint32_t randomState=1;
+unsigned long transitionAt=0,laneTransitionAt=0,tiltBudget=0;
+bool sampledLane=false;
+std::vector<std::string> errors;
+std::string trace;
+std::set<std::string> seenStates;
+std::set<std::pair<int,int>> seenEdges;
+void observePhysical(){std::string key;for(int n:physical)key+=std::to_string(n)+",";seenStates.insert(key);}
+unsigned rng(){randomState^=randomState<<13;randomState^=randomState>>17;randomState^=randomState<<5;return randomState;}
+void fail(const std::string& reason){if(std::find(errors.begin(),errors.end(),reason)==errors.end())errors.push_back(reason);}
+void log(const std::string& line){if(trace.size()<10000)trace+=std::to_string(clockNow)+" "+line+"; ";}
+void move(int a,int b){
+ if(!physical[a]){fail("plant_invalid_move");return;}
+ physical[a]--;physical[b]++;transitionAt=clockNow;
+ if(a==L||b==L)laneTransitionAt=clockNow;
+ if(a==H)ufoshoot=0; // The simulated UFO owner completes its release.
+ int sum=0;for(int n:physical)sum+=n;
+ if(sum!=5||physical[D]>1||physical[L]>1||physical[H]>1)fail("physical_conservation");
+ seenEdges.insert({a,b});observePhysical();
+ log("move "+std::to_string(a)+">"+std::to_string(b));
+}
+void later(int a,int b,int delayMs){events.push_back({clockNow+static_cast<unsigned long>(delayMs),a,b});}
+void updatePlant(){
+ for(size_t i=0;i<events.size();){
+  if(static_cast<int32_t>(clockNow-events[i].at)<0){i++;continue;}
+  Event e=events[i];events.erase(events.begin()+i);
+  if((e.to==L&&physical[L])||(e.from==L&&!physical[L])){
+   if(e.from==D){e.at=clockNow+20;events.push_back(e);} // Await a blocked lane.
+   continue;
+  }
+  move(e.from,e.to);
+ }
+ sampledLane=physical[L]>0;
+ if(edgeBounce&&clockNow-laneTransitionAt<20&&rng()%3==0)sampledLane=!sampledLane;
+ for(int i=0;i<5;i++){
+  adc[i]=i<physical[R]?(noisy?int(rng()%5):2):(noisy?180+int(rng()%201):260);
+  // Real rearrangement can briefly make a non-contiguous mask. No stuck sensor.
+  if(noisy&&clockNow-transitionAt<30&&rng()%4==0)adc[i]=i<physical[R]?260:2;
+ }
+}
+int AnalogSensorReadStable(int pin){return adc[pin];}
+int SimDigitalRead(int pin){
+ if(pin==ballShooterButton)return manual?LOW:HIGH;
+ if(pin==PIN_A12)return tiltSwitch?LOW:HIGH;
+ return sampledLane?LOW:HIGH;
+}
+extern boolean summaryWaitActive;
+void digitalWrite(int pin,int value){
+ if(pin<0||pin>=24)return;
+ bool rising=value&&!outputs[pin];outputs[pin]=value;
+ if(!rising||!plantEnabled)return;
+ if(pin==ballTroughCoil){
+  feedCommands++; log("feed reason="+std::to_string(lastTroughFeedReason));
+  bool pending=false;for(const Event&e:events)if(e.from==R)pending=true;
+  if(physical[L]||physical[D]||pending)fail("feed_into_occupied_route");
+  if(!physical[R]){fail("feed_without_stock");return;}
+  if(physical[D]+physical[L]+physical[P]+physical[H]+(pending?1:0)>=BIP)fail("feed_above_target");
+  if(intmon!=0||summaryWaitActive)fail("feed_outside_play_permission");
+  if(!pending&&!physical[D]&&!physical[L]){later(R,D,feedDelay);later(D,L,feedDelay+laneDelay);}
+ }
+ if(pin==shooterlaneCoil){
+  launchCommands++;log("kick");
+  if(physical[L]){if(weakLaunches)weakLaunches--;else later(L,P,launchDelay);}
+ }
+}
+// Inserted functions reference summaryWaitActive, declared in the actual globals.
+// A forward declaration is sufficient for the plant permission check above.
+struct SerialStub {
+ void print(const char* x){if(!std::strcmp(x,"Next,"))nextMessages++;}
+ void println(const char* x){if(!std::strcmp(x,"End"))endMessages++;}
+ template<class T> void print(T){} template<class T> void println(T){}
+ void flush(){}
+} Serial;
+void delay(unsigned long ms){
+ clockNow+=ms;updatePlant();
+ if(tiltBudget&&clockNow>=tiltBudget)throw std::runtime_error("tilt_collection_stalled");
+}
+
+// ACTUAL_FIRMWARE_FUNCTIONS
+
+int executed=0,failed=0;
+void reset(int stored,int play=0,int held=0,int lane=0){
+ clockNow=10000;blinkPrev=0;randomState=1;
+ physical[R]=stored;physical[D]=0;physical[L]=lane;physical[P]=play;physical[H]=held;
+ physical[C]=5-stored-play-held-lane;
+ events.clear();errors.clear();trace.clear();std::fill(outputs,outputs+24,false);
+ plantEnabled=false;noisy=edgeBounce=false;manual=true;tiltSwitch=false;tiltBudget=0;
+ feedDelay=20;laneDelay=170;launchDelay=70;returnDelay=200;weakLaunches=0;
+ feedCommands=launchCommands=nextMessages=endMessages=0;
+ firstplay=startmus=sidelaneBallsaverSw=maxBallSw=AutoKick=shooterLaneWasClosed=false;
+ shoot=0;kick=0;ufoshoot=held?1:0;ufoWheelWaiting=false;ufoDetectStartedAt=0;
+ serviceAbortActive=false;serviceAbortFullSince=0;troughSafetyFaultLatched=false;
+ summaryWaitActive=false;summaryWaitStartedAt=0;summarySession=0;nextBallIsExtra=false;
+ ballsaversw=false;ballsavetimer=0;ballsavetime=10000;
+ shoottimer=shoottimer2=kicktimer=shooterLaneClosedAt=maxBallSwTimer=0;
+ ball=player=numofplayers=1;intmon=extraball=runningGameMode=multiball=0;BIP=1;
+ ballTilted=tiltContactLatched=false;tiltOpenSince=0;tiltWarnings=0;shootfail=0;
+ munchies=mayhem=false;transitionAt=laneTransitionAt=0;troughFeedSeq=0;lastTroughFeedReason=0;
+ ResetTrustedTroughForNewGame();
+ BIS=stored;trustedTroughInitialized=HIGH;troughArrivalArmed=HIGH;ballDrainArmed=HIGH;
+ for(int i=0;i<160;i++){updatePlant();MIV(HIGH);clockNow+=10;}
+ plantEnabled=true;
+}
+void save(unsigned long duration){StartBallSave(duration);}
+void frame(int dt=10){
+ updatePlant();
+ int beforeNext=nextMessages+endMessages;
+ if(intmon==0&&!munchies){Multiball();Ballhandler();Ballsave();}
+ if(nextMessages+endMessages>beforeNext){
+  if(physical[R]!=5||physical[D]||physical[L]||physical[P]||physical[H]||physical[C])fail("premature_ball_end");
+ }
+ if(troughSafetyFaultLatched)fail("fault_with_healthy_sensors");
+ if(BIS<0||BIS>5)fail("inventory_out_of_range");
+ clockNow+=dt;
+}
+void runFor(unsigned long duration,int dt=10){unsigned long start=clockNow;while(clockNow-start<duration)frame(dt);}
+void drain(int number,int spacing=0){for(int i=0;i<number;i++){move(P,C);later(C,R,returnDelay+i*spacing);}}
+void require(bool condition,const char* why){if(!condition)fail(why);}
+void result(const std::string& name,bool policy=false){
+ executed++;if(!errors.empty())failed++;
+ std::string detail;for(const std::string&e:errors){if(!detail.empty())detail+=",";detail+=e;}
+ std::printf("RESULT {\"name\":\"%s\",\"ok\":%s,\"policy\":%s,\"detail\":\"%s\",\"feeds\":%d}\n",
+  name.c_str(),errors.empty()?"true":"false",policy?"true":"false",detail.c_str(),feedCommands);
+ if(!errors.empty())std::printf("TRACE %s %s\n",name.c_str(),trace.c_str());
+}
+
+void fixedCases(){
+ reset(5);firstplay=true;runFor(3500);
+ require(physical[P]==1&&feedCommands==1,"first_ball_not_launched_once");result("first_ball");
+
+ reset(4,1);drain(1);runFor(2200);
+ require(nextMessages==1&&summaryWaitActive&&ball==2,"normal_end_missing");
+ runFor(3000);require(feedCommands==0,"feed_before_summary_ack");result("summary_wait");
+ summaryWaitActive=false;runFor(3500);
+ require(feedCommands==1&&physical[P]==1,"next_ball_not_launched");result("summary_release");
+
+ reset(4,1);ball=3;drain(1);runFor(2200);
+ require(endMessages==1&&intmon==2&&feedCommands==0,"game_over_missing");result("game_over");
+
+ reset(4,1);extraball=1;drain(1);runFor(2200);summaryWaitActive=false;runFor(3500);
+ require(ball==1&&extraball==0&&feedCommands==1,"extra_ball_wrong_round");result("extra_ball");
+
+ reset(4,1);save(20000);drain(1);runFor(5000);
+ require(feedCommands==1&&physical[P]==1&&!nextMessages,"save_replacement_missing");result("normal_save");
+
+ for(int target=2;target<=5;target++){
+  reset(4,1);BIP=target;multiball=target-1;AutoKick=true;save(30000);
+  runFor(14000);
+  require(feedCommands==target-1&&physical[P]==target,"target_topup_wrong");
+  result("topup_"+std::to_string(target));
+ }
+ reset(2,3);BIP=3;multiball=2;AutoKick=true;save(30000);drain(3);runFor(15000);
+ require(feedCommands==3&&physical[P]==3&&!nextMessages,"all_saved_returns_not_replaced");result("all_three_saved");
+
+ reset(2,3);BIP=3;multiball=2;drain(1);runFor(2000);
+ require(multiball==2&&!nextMessages,"multiball_ended_with_two_live");result("multiball_still_two");
+ drain(1);runFor(2000);require(multiball==0&&!nextMessages,"multiball_did_not_end_at_one");result("multiball_to_single");
+ drain(1);runFor(2000);require(nextMessages==1,"final_drain_missing");result("multiball_final_drain");
+
+ reset(3,2);BIP=2;multiball=1;drain(2);runFor(2500);
+ require(multiball==0&&nextMessages==1,"simultaneous_last_two_stalled");result("simultaneous_last_two");
+
+ reset(5);firstplay=true;weakLaunches=1;runFor(5000);
+ require(physical[P]==1&&feedCommands==1&&launchCommands>=2,"weak_launch_not_retried");result("weak_launch");
+
+ reset(4,1);AutoKick=true;move(P,L);runFor(2500);
+ require(physical[P]==1&&feedCommands==0&&launchCommands==1,"rollback_wrong_accounting");result("rollback");
+
+ reset(5);firstplay=true;laneDelay=1900;runFor(6000);
+ require(feedCommands==1&&physical[P]==1,"slow_delivery_wrong");result("slow_delivery");
+
+ reset(3,2);BIP=3;AutoKick=true;manual=false;save(20000);laneDelay=700;
+ later(P,L,100);runFor(6000);
+ require(physical[P]==3&&feedCommands==1,"rollback_overlapping_delivery_not_resolved");result("rollback_during_delivery");
+
+ reset(3,2);BIP=3;AutoKick=true;manual=false;save(20000);laneDelay=1900;
+ later(P,L,100);later(P,C,200);later(C,R,400);runFor(8000);
+ require(feedCommands==2,"slow_overlap_extra_feed_attempt");result("rollback_return_slow_delivery");
+
+ reset(4,1);BIP=2;AutoKick=true;manual=true;save(20000);
+ runFor(5000,2);
+ require(feedCommands==1,"held_button_created_extra_trough_pulse");result("held_button_rescue");
+
+ reset(3,1,1);BIP=2;multiball=1;drain(1);runFor(2500);
+ require(!nextMessages&&physical[H]==1,"held_ball_lost");result("ufo_prevents_end");
+ move(H,P);ufoshoot=0;runFor(1500);drain(1);runFor(2500);
+ require(nextMessages==1,"ufo_release_then_drain_stalled");result("ufo_release");
+
+ reset(3,1,1);BIP=2;multiball=1;munchies=true;drain(1);runFor(2500);
+ require(!nextMessages,"minigame_ended_physical_round");munchies=false;move(H,P);ufoshoot=0;
+ runFor(2000);drain(1);runFor(2500);require(nextMessages==1,"minigame_resume_lost_return");result("minigame_resume");
+
+ reset(4,1);mayhem=true;drain(1);runFor(2200);
+ require(!nextMessages&&!endMessages,"normal_handler_stole_mayhem_end");result("mayhem_ownership");
+
+ // DAVE event is generated when the ball physically enters its outlane.
+ reset(4,1);AutoKick=true;save(20000);returnDelay=1600;
+ move(P,C);later(C,R,returnDelay);sidelaneBallsaverSw=true;runFor(6000);
+ require(feedCommands==1&&physical[P]==1,"dave_not_exactly_one_replacement");result("dave_early_return");
+
+ // A feed and an old return can hide the lower-count observation entirely.
+ reset(4,0);AutoKick=true;save(20000);sidelaneBallsaverSw=true;returnDelay=40;later(C,R,returnDelay);
+ runFor(6000);require(feedCommands==1&&physical[P]==1,"overlap_missed_baseline_stalled");result("overlap_hidden_departure");
+
+ reset(1,4);BIP=5;multiball=5;AutoKick=true;save(20000);
+ runFor(500);require(feedCommands==0,"last_ball_not_delayed");runFor(5000);
+ require(feedCommands==1&&physical[P]==5,"last_ball_missing");result("last_ball_delay");
+
+ // Explicitly separate proposed entitlement semantics from unconditional safety.
+ reset(3,1,0,1);BIP=2;AutoKick=true;manual=false;save(400);
+ move(P,C);later(C,R,900);sidelaneBallsaverSw=true;
+ runFor(250);require(sidelaneBallsaverSw,"blocked_dave_request_consumed");result("policy_dave_pending",true);
+ runFor(500);manual=true;runFor(5000);
+ require(feedCommands==1&&physical[P]==2,"accepted_save_lost_at_deadline");result("policy_dave_deadline",true);
+
+ // Protection deadline must not be extended by the order of loop calls.
+ for(int returnAt=100;returnAt<=1200;returnAt+=10){
+  reset(2,3);BIP=3;AutoKick=true;manual=false;StartBallSave(1000);
+  unsigned long deadline=clockNow+1000;
+  move(P,C);later(C,R,returnAt);
+  int observedFeeds=0;
+  for(int i=0;i<350;i++){
+   unsigned long before=clockNow;frame(10);
+   if(feedCommands>observedFeeds&&before>=deadline)fail("feed_after_expired_protection");
+   observedFeeds=feedCommands;
+  }
+  if(!errors.empty()){log("return_delay="+std::to_string(returnAt));break;}
+ }
+ result("expired_save_order");
+
+ reset(4,1);save(30000);drain(1);runFor(2500);
+ require(!nextMessages&&!endMessages,"ball_ended_during_save");result("save_blocks_end");
+
+ reset(4,1);save(500);runFor(700);drain(1);runFor(2500);
+ require(nextMessages==1&&feedCommands==0,"save_did_not_expire");result("save_expiry_then_drain");
+
+ reset(2,3);BIP=3;multiball=2;drain(3);
+ for(int i=0;i<150;i++){
+  updatePlant();MIV(HIGH);
+  if(troughObservedConfirmed&&!BallDrainTemporarilyBlocked()&&BIS!=troughObservedCount)fail("non_atomic_confirmed_inventory");
+  clockNow+=10;
+ }
+ runFor(2500);
+ require(nextMessages==1,"batch_return_missing");result("atomic_batch_return");
+
+ // Capture/eject are physical transitions, never fresh stock deliveries.
+ reset(4,1);move(P,H);ufoshoot=1;runFor(1800);move(H,P);ufoshoot=0;runFor(1800);
+ require(!feedCommands&&!nextMessages&&physical[P]==1,"capture_eject_changed_ball_count");result("capture_and_eject");
+
+ // AVR unsigned long is 32 bit. Test the actual pulse arithmetic at rollover.
+ if(sizeof(unsigned long)==4){
+  reset(5);clockNow=0xFFFFF800UL;for(int i=0;i<160;i++){updatePlant();MIV(HIGH);clockNow+=10;}
+  firstplay=true;runFor(5000);
+  require(physical[P]==1&&feedCommands==1,"clock_rollover_stalled");result("millis_rollover");
+
+  reset(4,0,0,1);clockNow=0xFFFFFFEBUL;shoottimer2=clockNow-600;
+  shoot=true;shoottimer=clockNow-2000;
+  runFor(2200,100);
+  require(kick==0&&shoot==0,"kick_state_stuck_across_rollover_gap");result("millis_rollover_kick_gap");
+ }
+
+ // Native Tilt is allowed bounded time, with real plant updates in delay().
+ reset(4,1);later(P,C,200);later(C,R,400);tiltWarnings=3;tiltBudget=clockNow+5000;
+ try{Tilt();}catch(const std::exception&e){fail(e.what());}
+ require(BIS==5,"tilt_normal_not_collected");result("tilt_normal");
+ reset(4,0,1);tiltWarnings=3;tiltBudget=clockNow+5000;
+ try{Tilt();}catch(const std::exception&e){fail(e.what());}
+ result("tilt_held_ufo");
+ reset(4,0,0,1);tiltWarnings=3;tiltBudget=clockNow+5000;
+ try{Tilt();}catch(const std::exception&e){fail(e.what());}
+ result("tilt_occupied_shooter");
+}
+
+void randomized(int seeds,bool held){
+ int bad=0;std::string firstFailure;unsigned long simulatedMs=0;
+ std::vector<std::pair<std::string,int>> histogram;
+ for(int seed=1;seed<=seeds;seed++){
+  reset(4,1);randomState=seed;noisy=true;edgeBounce=true;
+  int target=1+int(rng()%5);BIP=target;multiball=target==1?0:target-1;AutoKick=true;manual=held;
+  feedDelay=10+rng()%30;laneDelay=60+rng()%1400;launchDelay=60+rng()%90;weakLaunches=(rng()%10==0)?1:0;
+  save(30000);runFor(16000,5+rng()%26);
+  require(physical[P]==target&&feedCommands==target-1,"random_topup_not_reached");
+  // Real multiball loss bursts, while replacements may already be moving.
+  for(int burst=0;burst<3;burst++){
+   int n=physical[P]?1+rng()%physical[P]:0;
+   returnDelay=40+rng()%700;drain(n,rng()%100);runFor(3000,5+rng()%26);
+  }
+  // End protection deliberately; drain all existing and in-flight balls fairly.
+  ballsaversw=false;sidelaneBallsaverSw=false;ballsavetimer=0;
+  for(int round=0;round<12;round++){
+   if(physical[P])drain(physical[P]);
+   runFor(1000,5+rng()%26);if(nextMessages)break;
+  }
+  require(nextMessages==1,"random_round_stalled_or_duplicate");
+  if(!errors.empty()){
+   bad++;for(const auto&e:errors){auto it=std::find_if(histogram.begin(),histogram.end(),[&](const std::pair<std::string,int>&p){return p.first==e;});if(it==histogram.end())histogram.push_back({e,1});else it->second++;}
+   if(firstFailure.empty()){firstFailure="seed="+std::to_string(seed)+" "+errors[0];std::printf("RANDOM_TRACE held=%d %s %s\n",held,firstFailure.c_str(),trace.c_str());}
+  }
+  simulatedMs+=clockNow-10000;
+ }
+ errors.clear();if(bad)fail(firstFailure);
+ std::printf("RANDOM held=%d seeds=%d failed=%d simulated_ms=%lu\n",held,seeds,bad,simulatedMs);
+ for(const auto&p:histogram)std::printf("RANDOM_FAILURE held=%d %s %d\n",held,p.first.c_str(),p.second);
+ result(held?"randomized_held_button":"randomized_healthy_jitter");
+}
+
+// Exhaust the bounded *physical* distributions, not the unbounded product of
+// every timer and GUI state. Each seed has an already established rack count.
+// Cross with normal/save/collection policy and two scheduler/delivery profiles.
+void physicalMatrix(){
+ int distributions=0,cells=0,bad=0;std::string firstFailure;
+ for(int r=0;r<=5;r++)for(int d=0;d<=1;d++)for(int l=0;l<=1;l++)
+ for(int p=0;p<=5;p++)for(int h=0;h<=1;h++){
+  int c=5-r-d-l-p-h;if(c<0)continue;distributions++;
+  for(int profile=0;profile<2;profile++)for(int goal=0;goal<=5;goal++)
+  for(int protectedPlay=0;protectedPlay<2;protectedPlay++){
+   if(goal==0&&protectedPlay)continue;
+   reset(r,p,h,l);physical[D]=d;physical[C]=c;observePhysical();
+   BIP=goal;mayhem=goal==0;AutoKick=true;manual=false;
+   multiball=goal>1?goal-1:0;noisy=profile==1;randomState=1+cells;
+   laneDelay=profile?1900:170;
+   if(d){shoot=true;shoottimer=clockNow-100;later(D,L,laneDelay);}
+   for(int i=0;i<c;i++)later(C,R,100+i*70);
+   if(h)later(H,P,1500);
+   if(protectedPlay)save(30000);
+   runFor(14000,profile?37:10);
+   ballsaversw=false;ballsavetimer=0;sidelaneBallsaverSw=false;
+   for(int i=0;i<12&&!nextMessages;i++){
+    if(physical[P])drain(physical[P]);
+    runFor(1000,profile?37:10);
+    if(goal==0&&physical[R]==5)break;
+   }
+   require(goal==0?(physical[R]==5&&!nextMessages):(nextMessages==1),"matrix_collection_stalled");
+   std::string cellName="matrix_r"+std::to_string(r)+"d"+std::to_string(d)+"l"+std::to_string(l)+"p"+std::to_string(p)+"h"+std::to_string(h)+"g"+std::to_string(goal)+"s"+std::to_string(protectedPlay)+"t"+std::to_string(profile);
+   std::printf("CELL {\"name\":\"%s\",\"ok\":%s,\"detail\":\"%s\"}\n",cellName.c_str(),errors.empty()?"true":"false",errors.empty()?"":errors[0].c_str());
+   if(!errors.empty()){
+    bad++;
+    if(firstFailure.empty()){
+     firstFailure="r="+std::to_string(r)+" d="+std::to_string(d)+" l="+std::to_string(l)+" p="+std::to_string(p)+" h="+std::to_string(h)+" goal="+std::to_string(goal)+" save="+std::to_string(protectedPlay)+" profile="+std::to_string(profile)+" "+errors[0];
+     std::printf("MATRIX_TRACE %s %s\n",firstFailure.c_str(),trace.c_str());
+    }
+   }
+   cells++;
+  }
+ }
+ errors.clear();if(bad)fail(firstFailure);
+ std::printf("MATRIX distributions=%d cells=%d failed=%d\n",distributions,cells,bad);
+ result("physical_distribution_matrix");
+}
+
+int main(int argc,char**argv){
+ int seeds=argc>1?std::atoi(argv[1]):1000;
+ fixedCases();physicalMatrix();randomized(seeds,false);randomized(seeds,true);
+ std::printf("SUMMARY groups=%d failed=%d\n",executed,failed);
+ std::printf("PHYSICAL_COVERAGE visited_distributions=%zu primitive_moves=%zu\n",seenStates.size(),seenEdges.size());
+ return 0;
+}

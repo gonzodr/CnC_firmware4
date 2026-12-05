@@ -1,5 +1,69 @@
 # Refaktor-tesztpad (regressziós háló)
 
+## Ballstack: elvi modell, fizikai szimuláció és mutációk
+
+`py -3.12 -B test/run_ballstack_model.py --seeds 10000 --mutation-seeds 200 --mutations`
+
+Linuxon/macOS-en `python3` használható GCC/Clang fordítóval. Windows alatt
+Visual Studio 2022 Community vagy GCC/Clang szükséges. A 32 bites `millis()`
+átfordulási esetek akkor futnak, ha a natív `unsigned long` is 32 bites
+(Windows/MSVC); a többi eset ettől függetlenül fut.
+
+Ez elemző tesztpad: a jelenlegi firmware ismert eltéréseit is kimutatja,
+ezért sikertelen alapesetnél **1** a kilépési kód. A programhiba vagy
+fordítási hiba külön eredmény, nem sikeresen észlelt mutáns.
+
+A futtató a valódi, módosítatlan `Ballhandler`, `Ballsave`, `Multiball`,
+`Tilt`, kiadási és tárérzékelési függvényeket fordítja be. A tár,
+adagolási út, kilövősáv, pálya, UFO és visszaút egy külön fizikai modell;
+a kimeneti parancs csak későbbi mozgást ütemez. Az elvárt eredményt a
+fizikai készlet, a kiadási engedély és a mentési igény adja, nem a
+firmware `BIS` értéke. A pontozási, fény- és hanghatások helyettesítettek.
+
+Lefedés:
+
+- Normál indítás és körváltás, summary-kapu, extra ball, game over;
+  két–öt golyós feltöltés, többes visszatérés és mentés.
+- Gyenge kilövés, visszagurulás, kiadás közbeni visszatérés, UFO-tartás,
+  minigame alatti visszatérés és folytatás, Mayhem életciklus-tulajdonlás.
+- Nyomva tartott kilövőgomb, lassú adagolás és visszagurulás együtt,
+  mentési időhatár, tiltelt begyűjtés és időszámláló-átfordulás.
+- Mind a 102 megengedett fizikai helyeloszlásból induló 2244 kombináció:
+  célgolyószám 1–5, mentés be/ki, illetve külön begyűjtési cél;
+  két ütemezési/adagolási profil. Ezek tudatosan előállított kezdeti
+  állapotok, nem az összes belső firmware-állapot elérhetőségi bizonyítása.
+- Rögzített magokkal reprodukálható véletlen menetek, külön tartott és
+  elengedett kilövőgombbal. A mutánsok ugyanezeknek rövidebb, rögzített
+  részhalmazát és a teljes determinisztikus/mátrix tesztkészletet kapják.
+
+A normál zajprofil: foglalt ADC 0–4, üres 180–380, fizikai mozgás utáni
+legfeljebb 30 ms rendezetlen tárkép, kilövősáv-kontaktus változása utáni
+legfeljebb 20 ms pergés; változó 5–30 ms főciklus, 10–39 ms kiadási
+késés, 60–1459 ms sávba érés, 60–149 ms kilövési mozgás, 40–739 ms
+visszatérés, esetenként egy gyenge kilövés. A fix stresszesetek 2 ms-os
+ciklust, 1,9 másodperces sávba érést, illetve átforduláskor 100 ms-os
+cikluskihagyást is vizsgálnak. Ezek választott teszthatárok; nem mért
+kabinet-hibaarányok. Az ADC a mediánolvasó helyettesített kimenete.
+Tartós hibás szenzorjelet a teszt nem injektál.
+
+A `policy_*` esetek elkülönített, javasolt szabályt ellenőriznek: a
+védelem alatt már jelzett DAVE-mentés nem veszhet el átmeneti tiltás vagy
+későbbi lejárat miatt. A középső drain elvesztési időpontját a firmware
+önmagában nem ismeri; abból nem készítünk megfigyelhetetlen követelményt.
+
+A 20 mutáció csak ideiglenes forrásmásolatot módosít. Mutáns csak akkor
+„killed”, ha legalább egy **eredetileg sikeres** ellenőrzés elbukik vele;
+a már ismert hibák nem növelik a mutációs eredményt. A túlélő mutáns
+jelenthet redundáns feltételt vagy hiányzó megkülönböztető tesztet;
+önmagában egyik sem bizonyított. A túlélők névsora is a jelentés része.
+
+Kimenet: `logs/ballstack-model/report.json`, külön alapeset- és mutánsnaplók,
+az első hibás eseménysor és a reprodukáláshoz szükséges mag/kezdeti állapot.
+A könyvtár gitből kizárt. A teszt nem ír firmware-t, EEPROM-ot, GUI-t vagy
+soros portot. A teljes GUI-protokoll, a valódi minigame/Mayhem koordinátor,
+a CoilGuard ISR és a fizikai mechanika együttműködése nincs teljes egészében
+ebben a natív tesztpadban; ezekhez külön regresszió és kabinetteszt kell.
+
 A firmware alrendszerenkénti refaktorjához: minden változtatás után a
 tesztpadi Mega SIM-demója ugyanazt a soros eseménysort kell adja, mint a
 `golden_demo.events.txt` referencia. Ha a diff üres, a refaktor
