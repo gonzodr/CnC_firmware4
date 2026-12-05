@@ -14,10 +14,16 @@ nem blokkoló sorolvasó a `d_light_effects.ino` `PollControlSerial()` rutinja.
 3. A Mega gombváltozáskor azonnal, egyébként 50 ms-onként küldi az
    `MG_INPUT,<session>,<seq>,<mask>` snapshotot. A mask bitjei: bal=1, jobb=2,
    kilövő/vonósugár=4.
-4. A GUI 500 ms-onként `MG_ALIVE` heartbeatet küld. Jó/rossz pickupnál
+4. A Puff standalone dallistaja ugyanezen a folyamon megy, de MAR a
+   `MG_READY` elott: a lobbyt a kabinet gombjaival kell bongeszni,
+   kulonben onnan nincs tovabb. Itt negy gomb kell, ezert a mask egy
+   negyedik bitet kap: bit3 = START (valaszt). A 0x08 csak a Puff
+   kontextusban jelenik meg, a VUK-os Munchies maskja harom bites marad,
+   es mindket minijatek 0x07-re maszkol.
+5. A GUI 500 ms-onként `MG_ALIVE` heartbeatet küld. Jó/rossz pickupnál
    `MG_PICKUP`, teljes collectionnél `MG_COLLECTION` indítja a fizikai
    fényréteget.
-5. Az eredmény után `MG_DONE,<session>,<bonus>` érkezik. A Mega pontosan
+6. Az eredmény után `MG_DONE,<session>,<bonus>` érkezik. A Mega pontosan
    egyszer írja jóvá a pontot, `MG_ACK`-ot küld és 50 ms-os VUK-impulzussal
    visszaadja a golyót. A duplikált DONE csak új ACK-ot kap, újabb pontot nem.
 

@@ -25,8 +25,9 @@ struct WavStub {
 enum { leftFlipperButton, rightflipperButton, ballShooterButton,
        leftFlipperBat, rightFlipperBat, ufoCoil, pop1Coil, pop2Coil,
        pop3Coil, leftSlingshotCoil, rightSlingshotCoil, ballTroughCoil,
-       shooterlaneCoil, PIN_A5 };
-int inputs[3] = {HIGH, HIGH, HIGH};
+       shooterlaneCoil, PIN_A5, startButton };
+int inputs[16] = {HIGH, HIGH, HIGH, HIGH, HIGH, HIGH, HIGH, HIGH,
+                  HIGH, HIGH, HIGH, HIGH, HIGH, HIGH, HIGH, HIGH};
 int outputs[14] = {};
 int highWrites = 0;
 int SimDigitalRead(int pin) { return inputs[pin]; }
@@ -84,13 +85,43 @@ int main() {
   assert(StandaloneMunchiesOwnsGameLoop());
   assert(munchiesStartContext == PUFF_STANDALONE_CHALLENGE);
   assert(Serial.out.str().find("GUITAR_SOLO_START,1") != std::string::npos);
-  // Long Pi asset loading is kept alive without starting gameplay early.
+  // Long Pi asset loading is kept alive without starting gameplay early,
+  // but the song lobby is browsed with the cabinet buttons DURING it, so the
+  // input stream has to run before READY as well. Without it the Pi gets no
+  // button at all and the player can never leave the song list.
   for (int n = 0; n < 20; ++n) {
     clockMs += 1000;
     command("MG_ALIVE," + sid());
     MunchiesUpdate();
     assert(munchiesMode == MG_WAIT_READY);
   }
+  size_t beforeLobbyPress = Serial.out.str().size();
+  inputs[rightflipperButton] = LOW;
+  MunchiesUpdate();
+  clockMs += 11;
+  MunchiesUpdate();
+  assert(Serial.out.str().find("MG_INPUT," + sid() + ",", beforeLobbyPress)
+         != std::string::npos);
+  assert(puffStableInputMask == 2); // the lobby sees the right flipper
+  assert(munchiesMode == MG_WAIT_READY); // browsing does not start the song
+  inputs[rightflipperButton] = HIGH;
+  MunchiesUpdate();
+  clockMs += 11;
+  MunchiesUpdate();
+  assert(puffStableInputMask == 0);
+  // The lobby needs four buttons: the flippers browse, the shooter steps
+  // back and START selects. The fourth bit exists only in the Puff context,
+  // so the VUK Munchies mask stays three bits wide.
+  inputs[startButton] = LOW;
+  MunchiesUpdate();
+  clockMs += 11;
+  MunchiesUpdate();
+  assert(puffStableInputMask == 8);
+  inputs[startButton] = HIGH;
+  MunchiesUpdate();
+  clockMs += 11;
+  MunchiesUpdate();
+  assert(puffStableInputMask == 0);
   command("MG_READY," + sid());
   assert(munchiesMode == MG_ACTIVE);
   unsigned long beganAt = munchiesModeStartedAt;
@@ -137,5 +168,16 @@ int main() {
   AbortMunchiesForService();
   assert(munchiesMode == MG_IDLE);
   assert(highWrites == 0);
+  // The same START button must not appear in a VUK Munchies mask, where the
+  // Pi runs a different game and a stray bit would be a protocol change.
+  munchiesMode = MG_IDLE;
+  standaloneMunchiesState = SMC_IDLE;
+  StartMunchiesMode(MUNCHIES_FROM_VUK);
+  inputs[startButton] = LOW;
+  inputs[leftFlipperButton] = LOW;
+  assert(ReadMunchiesInputMask() == 1);
+  inputs[startButton] = HIGH;
+  inputs[leftFlipperButton] = HIGH;
+  AbortMunchiesForService();
   std::cout << "Puff firmware behavioral tests: PASS\n";
 }

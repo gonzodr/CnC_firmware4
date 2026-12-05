@@ -190,6 +190,12 @@ uint8_t ReadMunchiesInputMask() {
   if (SimDigitalRead(leftFlipperButton) == LOW) mask |= 0x01;
   if (SimDigitalRead(rightflipperButton) == LOW) mask |= 0x02;
   if (SimDigitalRead(ballShooterButton) == LOW) mask |= 0x04;
+  // A Puff dallistajan negy gombra van szukseg: a ket flipper lepteti,
+  // a kilovo visszalep, a START pedig valaszt. A 0x08 bit csak ebben a
+  // kontextusban jelenik meg, igy a VUK-os Munchies maskja harom bites
+  // marad, es a jatekok maguk is 0x07-re maszkolnak.
+  if (munchiesStartContext == PUFF_STANDALONE_CHALLENGE
+      && SimDigitalRead(startButton) == LOW) mask |= 0x08;
   return mask;
 }
 
@@ -202,6 +208,26 @@ void SendMunchiesInput(uint8_t mask) {
   Serial.println(mask);
   munchiesLastInputMask = mask;
   munchiesLastInputAt = millis();
+}
+
+// A cabinet gombjai -> Pi. A Puff standalone-ban 10 ms-os erintkezo-
+// pergesvedelem fut, de a felengedes ele is megmarad: a kitartott
+// hangokhoz a Pi-nek mindket elre szukseg van. Valtozaskor azonnal,
+// egyebkent MG_INPUT_PERIOD_MS-onkent ujra, hogy egy elveszett sor ne
+// ragadjon be.
+void ServiceMunchiesInputStream(unsigned long now) {
+  uint8_t mask = ReadMunchiesInputMask();
+  if (munchiesStartContext == PUFF_STANDALONE_CHALLENGE) {
+    if (mask != puffRawInputMask) {
+      puffRawInputMask = mask;
+      puffInputChangedAt = now;
+    }
+    if (now - puffInputChangedAt >= 10UL) puffStableInputMask = mask;
+    mask = puffStableInputMask;
+  }
+  if (mask != munchiesLastInputMask || now - munchiesLastInputAt >= MG_INPUT_PERIOD_MS) {
+    SendMunchiesInput(mask);
+  }
 }
 
 boolean ParseMunchiesSession(const char* token, uint16_t &session) {
@@ -317,6 +343,12 @@ void MunchiesUpdate() {
   if (munchiesMode == MG_WAIT_READY) {
     if (now - munchiesLastStartAt >= 500UL) SendMunchiesStart();
     const boolean puff = munchiesStartContext == PUFF_STANDALONE_CHALLENGE;
+    // A Puff dallistajat ugyanez a harom gomb bongeszi, MEG a Pi READY-je
+    // elott: a lobby a WAIT_READY alatt el. Ha itt nem megy az input, a
+    // kabinetrol egyaltalan nem lehet dalt valasztani, tehat a jatek sem
+    // indul el soha. A VUK-os Munchiesnek nincs lobbyja, ott marad a nema
+    // harom masodperces READY-ablak.
+    if (puff) ServiceMunchiesInputStream(now);
     const unsigned long readyTimeout = puff ? PUFF_READY_TIMEOUT_MS : MG_READY_TIMEOUT_MS;
     if (now - munchiesModeStartedAt >= readyTimeout
         || (puff && now - munchiesLastPiAt >= 10000UL)) {
@@ -327,19 +359,7 @@ void MunchiesUpdate() {
   }
 
   if (munchiesMode == MG_ACTIVE) {
-    uint8_t mask = ReadMunchiesInputMask();
-    if (munchiesStartContext == PUFF_STANDALONE_CHALLENGE) {
-      // Short contact debounce; keep press AND release edges for sustain notes.
-      if (mask != puffRawInputMask) {
-        puffRawInputMask = mask;
-        puffInputChangedAt = now;
-      }
-      if (now - puffInputChangedAt >= 10UL) puffStableInputMask = mask;
-      mask = puffStableInputMask;
-    }
-    if (mask != munchiesLastInputMask || now - munchiesLastInputAt >= MG_INPUT_PERIOD_MS) {
-      SendMunchiesInput(mask);
-    }
+    ServiceMunchiesInputStream(now);
     if (now - munchiesLastPiAt >= MG_LINK_TIMEOUT_MS) {
       SendMunchiesAbort("LINK_TIMEOUT");
       BeginMunchiesEject();
