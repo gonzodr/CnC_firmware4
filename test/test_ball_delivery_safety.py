@@ -24,8 +24,22 @@ class BallDeliverySafetyTests(unittest.TestCase):
             MAIN,
             r"if \(troughMeasurementInhibited == HIGH\) \{\s*"
             r"if \(millis\(\) - troughMeasurementInhibitAt < "
-            r"BALL_TROUGH_SETTLE_MS\) \{\s*return;",
+            r"BALL_TROUGH_SETTLE_MS\) \{",
         )
+        miv = re.search(r"void MIV\(boolean m\) \{(.*?)\n\}", MAIN, re.DOTALL).group(1)
+        settle = miv.split("troughMeasurementInhibited = LOW;", 1)[0]
+        self.assertIn("SampleTroughSensors(sampleNow, HIGH);", settle)
+        self.assertIn("UpdateTrustedTroughFromStableMask(sampleNow);", settle)
+        self.assertIn("bisFiveReads = 0;", settle)
+        self.assertIn("return;", settle)
+
+    def test_real_ballhandler_observes_departure_and_confirms_each_launch(self):
+        handler = re.search(r"void Ballhandler\(\) \{(.*?)\n\}", MAIN, re.DOTALL).group(1)
+        before_launch = handler.split("//// Firstball", 1)[0]
+        self.assertNotIn("if(shoot==0)", before_launch)
+        self.assertIn("MIV(LOW);", before_launch)
+        self.assertIn("ObserveTroughShooter(shooterLaneClosed);", handler)
+        self.assertRegex(handler, r"kick = 0;\s*shoot = 0;\s*ConfirmTroughLaunch\(\);")
 
     def test_dave_lane_save_still_feeds_immediately(self):
         self.assertRegex(

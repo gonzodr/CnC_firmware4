@@ -118,7 +118,7 @@ int main() {
 }
 '''
 
-with tempfile.TemporaryDirectory(prefix="cnc-flipper-safety-") as temp:
+with tempfile.TemporaryDirectory(prefix="cnc-flipper-safety-", ignore_cleanup_errors=True) as temp:
     root = Path(temp)
     cpp = root / "flipper_safety.cpp"
     cpp.write_text(code, encoding="utf-8")

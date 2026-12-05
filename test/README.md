@@ -186,18 +186,24 @@ minimum scan interval, idle traffic and stop/restart behavior.
 ### Latched accounting safety and post-feed baseline
 
 Every trough feed now requires a fresh physical/trusted match. Feeding
-sets `feed_baseline_pending`: a shooter kick, Dave save or tilt cannot
-rearm arrivals. After settling, the new physical count must equal the
-decremented trusted count continuously for 250 ms (after the existing
-450 ms count confirmation). Multiball may still return several balls in
-one window after that baseline has been acquired.
+sets `feed_baseline_pending`. Departure is observed during feeding too,
+including while the ball waits on the closed shooter switch. Once the
+trough pulse is over, a confirmed matching lower count can establish the
+baseline even inside the 1200 ms return/drain inhibition window. Filtering
+is retained when that window ends instead of erasing departure evidence.
+
+When a very fast return or overlapping Dave save hides the intermediate
+count, the current feed's actual shooter-switch detection followed by a
+completed physical kick also confirms departure. This witness is reset
+for each feed and consumed once; a re-kick cannot invent a new feed.
+Missing an intermediate sample only waits for evidence (diagnostic 3),
+not a permanent fault 4. Multiball may return several balls in one window.
 
 A confirmed physical count below the trusted count latches fault 2.
-A confirmed higher count before the post-feed baseline latches fault 4.
 All feed paths, normal drain, multiball end and summary release decisions
-are then blocked; later full-rack readings cannot clear the latch. A
-very fast real drain before a verified departure can therefore pause the
-attempt instead of guessing. Physical sensor repair is still needed:
+are then blocked; later full-rack readings and shooter kicks cannot clear
+that real inventory contradiction. The previous missing-baseline latch
+blocked valid ball-save and multiball and has been removed. Physical sensor repair is still needed:
 an initially healthy sensor that lies long enough can still cause the
 first bad decision; the latch contains the subsequent cascade.
 
@@ -219,8 +225,12 @@ message until firmware confirms recovery.
 
 `python -B test/run_trough_runtime.py` now also checks the recorded
 57/34/48 ADC failure levels, all feed reasons including Dave/SpaceCoke,
-stuck-full after launch, latch retention, controlled service/new-game
-recovery and healthy multiball top-ups/returns. The tilt wait exits on a
+missing departure without a shooter witness, latch retention, controlled
+service/new-game recovery, closed-shooter departure measurement, fast
+ball-save, overlapping Dave return and three-ball top-up followed by
+multiball-end/final-drain. Lifecycle tests run with the current 30 ADC
+ballstack default; the historical 57/34/48 trace retains its original
+100 ADC threshold. The tilt wait exits on a
 latched fault so serial reporting and service controls remain accessible.
 
 Run `python test/run_trough_runtime.py` (GCC, Clang or Visual Studio 2022

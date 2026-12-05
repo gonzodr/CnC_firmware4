@@ -691,6 +691,7 @@ boolean troughFaultReported = LOW;
 // service drain with a verified full rack starts a new accounting epoch.
 boolean troughSafetyFaultLatched = LOW;
 boolean troughFeedBaselinePending = LOW;
+boolean troughFeedShooterSeen = LOW;
 unsigned long troughSafetyLastReportAt = 0;
 const unsigned long TROUGH_SAFETY_REPORT_MS = 2000UL;
 
@@ -1391,6 +1392,7 @@ void ResetTrustedTroughForNewGame() {
   troughMeasurementInhibited = LOW;
   if (troughSafetyFaultLatched == LOW) ClearTroughFault();
   troughFeedBaselinePending = LOW;
+  troughFeedShooterSeen = LOW;
   // Keep a previous latch visible until this deliberate restart has
   // actually acquired a fresh, stable full rack in ReconcileTrustedTrough.
   ResetTroughSensorFilters();
@@ -1568,6 +1570,7 @@ boolean RecoverTroughAfterService() {
   trustedTroughInitialized = HIGH;
   troughSafetyFaultLatched = LOW;
   troughFeedBaselinePending = LOW;
+  troughFeedShooterSeen = LOW;
   troughArrivalArmed = LOW;
   troughTrustedMatchSince = 0;
   ClearTroughFault();
@@ -1602,6 +1605,16 @@ void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
   if (troughSafetyFaultLatched == HIGH) return;
 
   if (observed == BIS) {
+    // A settled missing-ball observation is valid departure evidence even
+    // while the fed ball waits in the shooter lane. It cannot itself drain.
+    if (troughFeedBaselinePending == HIGH && BIS < TROUGH_BALL_COUNT) {
+      troughFeedBaselinePending = LOW;
+      troughArrivalArmed = HIGH;
+      ballDrainArmed = HIGH; // The confirmed count already exceeds the 250 ms arm time.
+      troughTrustedMatchSince = now;
+      ClearTroughFault();
+      return;
+    }
     if (BallDrainTemporarilyBlocked()) {
       troughTrustedMatchSince = 0;
       return;
@@ -1630,9 +1643,9 @@ void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
     return;
   }
   if (troughFeedBaselinePending == HIGH) {
-    // A kick proves that a ball left the shooter, not that the trough
-    // sensors ever observed the departure. A stuck-full input is not a return.
-    if (!BallDrainTemporarilyBlocked()) LatchTroughSafetyFault(4, now);
+    // A fast return may hide the intermediate count. Wait for this feed's
+    // shooter/launch evidence; a missing snapshot is not an inventory fault.
+    SetTroughFault(3, now);
     return;
   }
   if (troughArrivalArmed == HIGH) {
@@ -1804,6 +1817,8 @@ void SensorTelemetryPoll() {
 // visszagurulhatnak es ujrarendezodhetnek a sorban.
 boolean BeginTroughFeed() {
   if (shoot != 0 || trustedTroughInitialized == LOW || BIS <= 0) return false;
+  if (troughMeasurementInhibited == HIGH || kick != 0 ||
+      SimDigitalRead(shooterLaneSwitch) == LOW) return false;
   // This common gate covers first ball, all saves and multiball top-ups,
   // including the explicit Dave-lane and delayed SpaceCoke paths.
   if (!TroughTrustedPhysicalMatch()) return false;
@@ -1812,11 +1827,13 @@ boolean BeginTroughFeed() {
   if (troughFeedSeq == 0) troughFeedSeq = 1;
   troughArrivalArmed = LOW;
   troughFeedBaselinePending = HIGH;
+  troughFeedShooterSeen = LOW;
   troughTrustedMatchSince = 0;
   troughObservedConfirmed = LOW;
   troughCountCandidate = 255;
   troughCountCandidateReads = 0;
   troughCountCandidateSince = 0;
+  ResetTroughSensorFilters();
   troughMeasurementInhibited = HIGH;
   troughMeasurementInhibitAt = millis();
   shoottimer = troughMeasurementInhibitAt;
@@ -1829,6 +1846,23 @@ boolean BeginTroughFeedFor(uint8_t reason) {
   if (!BeginTroughFeed()) return false;
   lastTroughFeedReason = reason;
   return true;
+}
+
+void ObserveTroughShooter(boolean closed) {
+  if (shoot != 0 && closed == HIGH) troughFeedShooterSeen = HIGH;
+}
+
+void ConfirmTroughLaunch() {
+  // Only called after a physical 50 ms kick. A re-kick without a new feed
+  // cannot create fresh arrival credit: consume the feed witness once.
+  if (troughFeedShooterSeen == HIGH && trustedTroughInitialized == HIGH &&
+      troughSafetyFaultLatched == LOW && BIS < TROUGH_BALL_COUNT) {
+    troughFeedBaselinePending = LOW;
+    troughArrivalArmed = HIGH;
+    ballDrainArmed = HIGH; // A confirmed physical launch also permits a fast real drain.
+    troughTrustedMatchSince = millis();
+  }
+  troughFeedShooterSeen = LOW;
 }
 
 boolean BallDrainTemporarilyBlocked() {
@@ -1850,9 +1884,7 @@ void Ballhandler() {
      Serial.print(F("SUMMARY_TIMEOUT,"));
      Serial.println(summarySession);
    }
-   if(shoot==0){
-    MIV(LOW); // Measure how many ball in the stack
-   }
+   MIV(LOW); // Observe departure while feeding / waiting in the shooter too.
 
     /////////////////
     //// Firstball
@@ -2116,6 +2148,7 @@ void Ballhandler() {
 
   const unsigned long shooterNow = millis();
   const boolean shooterLaneClosed = (SimDigitalRead(shooterLaneSwitch) == LOW);
+  ObserveTroughShooter(shooterLaneClosed);
 
   // A visszagurulo golyo uj zarasa inditja az 1 mp-es varakozast. Ha a
   // kontaktus felenged, a varakozas torlodik; ures savra nem rugunk ra.
@@ -2167,8 +2200,7 @@ void Ballhandler() {
       }
       kick = 0;
       shoot = 0;
-      // Only a fresh, stable observed==BIS trough baseline can rearm arrivals.
-      // Shooter release must not rearm a sensor that stayed falsely full.
+      ConfirmTroughLaunch();
       shootfail = 0;
     }
   }
@@ -2196,12 +2228,20 @@ void MIV(boolean m) {
   Blinktimer();
   if (troughMeasurementInhibited == HIGH) {
     if (millis() - troughMeasurementInhibitAt < BALL_TROUGH_SETTLE_MS) {
+      // Suppress return/drain decisions during settling, but do not blind
+      // departure detection for 1.2 s. The trough pulse ends after 50 ms.
+      if (millis() - troughMeasurementInhibitAt >= 100UL) {
+        const unsigned long sampleNow = millis();
+        SampleTroughSensors(sampleNow, HIGH);
+        UpdateTrustedTroughFromStableMask(sampleNow);
+      }
+      bisFiveReads = 0;
+      bisFiveSince = 0;
+      bisBelowFiveSince = 0;
       return;
     }
     troughMeasurementInhibited = LOW;
-    // A fizikai golyok mar elrendezodtek; a virtualis BIS-- utan ne a
-    // kiadas elotti, tele tar allapotabol induljon a debounce.
-    ResetTroughSensorFilters();
+    // Filters were reset at the feed and now contain its departure evidence.
   }
   // Sample on every gameplay pass. The old one-second on/off gate left
   // an accepted full-trough mask live throughout an entire blind second.

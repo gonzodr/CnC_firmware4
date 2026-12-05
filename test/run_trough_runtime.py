@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
-_temporary = tempfile.TemporaryDirectory(prefix="cnc-trough-runtime-")
+_temporary = tempfile.TemporaryDirectory(prefix="cnc-trough-runtime-", ignore_cleanup_errors=True)
 root = Path(_temporary.name)
 source_path = (Path(sys.argv[1]) if len(sys.argv) > 1 else
                Path(__file__).resolve().parents[1] / "CnC_firmware4.ino")
@@ -32,7 +32,7 @@ names = ["ResetBallDrainQualification", "ResetTroughSensorFilters",
          "UpdateTrustedTroughFromStableMask", "MIV"]
 names += ["SendTroughSafetyState", "LatchTroughSafetyFault", "ServiceTroughSafety",
           "RecoverTroughAfterService", "BeginTroughFeed", "BeginTroughFeedFor",
-          "BallDrainTemporarilyBlocked"]
+          "BallDrainTemporarilyBlocked", "ObserveTroughShooter", "ConfirmTroughLaunch"]
 if "boolean TroughSensorsSettled(" in source:
     names.append("TroughSensorsSettled")
 globals_start = source.index("const uint8_t BALL_DRAIN_CONFIRM_READS")
@@ -173,22 +173,20 @@ int main() {
   std::printf("Real single-ball continuation ends multiball=%d; old snapshot vetoed=%d\\n",
       realMultiEnd,oldMultiVeto);
 
-  // A shooter kick cannot turn a sensor which stayed full into a return.
+  // No departure snapshot and no physical shooter witness: do not feed
+  // again, but do not permanently disable a legitimate fast return either.
   setup(5); clockNow=10000; stable(5,1000);
   assert(BeginTroughFeedFor(1));
   uint16_t feeds=troughFeedSeq;
   assert(BIS==4 && troughFeedBaselinePending && !troughArrivalArmed);
-  shoot=LOW; stable(5,3000); // Simulate shooter release; A4 stayed falsely occupied.
-  assert(troughSafetyFaultLatched && troughFaultCode==4 && BIS==4 && !ready());
-  int reports=Serial.faults;
-  ServiceTroughSafety();
-  assert(Serial.faults==reports);
-  clockNow+=2000; ServiceTroughSafety();
-  assert(Serial.faults==reports+1); // No sensor logger needed for status.
+  shoot=LOW; stable(5,3000);
+  assert(!troughSafetyFaultLatched && troughFeedBaselinePending && BIS==4 && !ready());
+  ConfirmTroughLaunch(); // No shooter witness: no fabricated departure credit.
+  assert(troughFeedBaselinePending);
   for(int reason=1;reason<=4;reason++) assert(!BeginTroughFeedFor(reason));
   assert(troughFeedSeq==feeds);
-  stable(4,2000); ClearTroughFault(); stable(5,2000);
-  assert(troughSafetyFaultLatched && troughFaultCode==4 && !ready());
+  stable(4,2000); stable(5,2000);
+  assert(!troughSafetyFaultLatched && ready());
   assert(!RecoverTroughAfterService()); // A full pattern alone is not recovery.
 
   // The recorded failure: after the first phantom save, A3/A4 are empty
@@ -207,6 +205,11 @@ int main() {
   for(int i=0;i<220;i++) { MIV(HIGH); clockNow+=10; }
   // Recorded two-ball field: three stored, yet the cache says four.
   assert(troughSafetyFaultLatched && troughFaultCode==2 && BIS==4);
+  int reports=Serial.faults;
+  clockNow+=2000; ServiceTroughSafety();
+  assert(Serial.faults==reports+1);
+  ObserveTroughShooter(HIGH); ConfirmTroughLaunch();
+  assert(troughSafetyFaultLatched); // A physical launch cannot clear an actual fault.
   adc[2]=0; adc[3]=34; adc[4]=48;
   for(int i=0;i<200;i++) { MIV(HIGH); clockNow+=10; }
   assert(troughSafetyFaultLatched && BIS==4 && !ready());
@@ -238,6 +241,47 @@ int main() {
   assert(!troughSafetyFaultLatched && troughArrivalArmed);
   stable(3,1000); stable(5,1200); // Multiple monotonic multiball returns.
   assert(!troughSafetyFaultLatched && ready());
+
+  // Real cycle: the ball waits on a closed shooter switch while shoot=1.
+  // Departure must be sampled and accepted BEFORE the lane opens, not only
+  // after a synthetic test clears all blocking states for two seconds.
+  for(int i=0;i<5;i++) analogThreshold[i]=30; // Current cabinet defaults.
+  setup(5); clockNow=60000; stable(5,1000);
+  ballDrainArmed=LOW; // Real new-game/next-ball state, not an already armed fixture.
+  assert(BeginTroughFeedFor(1)); shooterClosed=true;
+  ObserveTroughShooter(HIGH); stable(4,700);
+  assert(shoot && shooterClosed && !troughFeedBaselinePending && troughArrivalArmed);
+  assert(!BeginTroughFeedFor(2)); // Occupied lane still prohibits another feed.
+  shoot=LOW; shooterClosed=false; ConfirmTroughLaunch();
+  stable(5,1500); // Fast legitimate return during ball-save.
+  assert(!troughSafetyFaultLatched && BIS==5 && ready() && BeginTroughFeedFor(2));
+
+  // A return can coincide with a feed, hiding the intermediate trough count.
+  // This feed's independently observed shooter + completed kick is sufficient.
+  setup(5); clockNow=70000; stable(5,1000);
+  ballDrainArmed=LOW;
+  assert(BeginTroughFeedFor(3)); shooterClosed=true;
+  ObserveTroughShooter(HIGH); stable(5,600);
+  assert(troughFeedBaselinePending && !troughSafetyFaultLatched);
+  shoot=LOW; shooterClosed=false; ConfirmTroughLaunch();
+  assert(!troughFeedBaselinePending && troughArrivalArmed);
+  stable(5,1600);
+  assert(!troughSafetyFaultLatched && ready() && BeginTroughFeedFor(2));
+
+  // Three-ball top-up, actual shooter occupancy on EACH feed, then drains.
+  setup(5); clockNow=80000; stable(5,1000);
+  for(int target=4;target>=2;--target) {
+    assert(BeginTroughFeedFor(2));
+    shooterClosed=true; ObserveTroughShooter(HIGH); stable(target,1000);
+    shoot=LOW; shooterClosed=false; ConfirmTroughLaunch(); stable(target,500);
+    assert(!troughSafetyFaultLatched && BIS==target);
+  }
+  ballsaversw=LOW; multiball=1;
+  stable(3,1000); assert(!multiReady());
+  stable(4,1000); assert(multiReady()); // Last remaining live ball ends multiball.
+  stable(5,1200); assert(ready()); // Final real drain ends the ball.
+  std::printf("Actual launch lifecycle: closed-lane baseline, fast ball-save, overlapping "
+              "Dave return, three-ball top-up and final drains PASS\\n");
   std::printf("Safety latches: stuck-full launch, mismatch, save/Dave/SpaceCoke veto, "
               "explicit recovery, new game and legitimate multiball PASS\\n");
   return (!falseDrain && twoBallRejected && shortSpikeRejected && realDrain &&
