@@ -179,5 +179,41 @@ int main() {
   inputs[startButton] = HIGH;
   inputs[leftFlipperButton] = HIGH;
   AbortMunchiesForService();
+  // A leghosszabb dal 253 masodperc, plusz intro/visszaszamlalas: a regi
+  // 230 masodperces hatar elvagta a vege elott. A VUK-os Munchiesnek ez
+  // marad, ott golyo parkol az UFO-ban.
+  munchiesMode = MG_IDLE;
+  standaloneMunchiesState = SMC_IDLE;
+  numofplayers = 1;
+  StartStandaloneMunchiesChallenge();
+  command("MG_READY," + sid());
+  assert(munchiesMode == MG_ACTIVE);
+  // Vegig el a kapcsolat: a LINK_TIMEOUT nem fedheti el, mit meruk.
+  unsigned long eltelt = 0;
+  while (eltelt + 5000UL < PUFF_ABSOLUTE_TIMEOUT_MS) {
+    clockMs += 5000;
+    eltelt += 5000;
+    command("MG_ALIVE," + sid());
+    MunchiesUpdate();
+    assert(munchiesMode == MG_ACTIVE);   // a dal nem szakadhat felbe
+  }
+  assert(eltelt > 253000UL);   // a leghosszabb dal is belefert
+  clockMs += 5000;             // de orokre sem ulhet bent
+  command("MG_ALIVE," + sid());
+  MunchiesUpdate();
+  assert(munchiesMode == MG_IDLE);
+  assert(Serial.out.str().find("ABS_TIMEOUT") != std::string::npos);
+
+  runningArcadeGame = ARCADE_MUNCHIES;
+  munchiesMode = MG_IDLE;
+  standaloneMunchiesState = SMC_IDLE;
+  StartStandaloneMunchiesChallenge();
+  assert(munchiesStartContext == MUNCHIES_STANDALONE_CHALLENGE);
+  command("MG_READY," + sid());
+  clockMs += MG_ABSOLUTE_TIMEOUT_MS;
+  command("MG_ALIVE," + sid());
+  MunchiesUpdate();
+  assert(munchiesMode == MG_IDLE);   // a VUK-os hatar valtozatlan
+  runningArcadeGame = ARCADE_PUFF_N_RIFF;
   std::cout << "Puff firmware behavioral tests: PASS\n";
 }

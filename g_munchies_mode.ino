@@ -54,6 +54,14 @@ uint8_t munchiesStartContext = MUNCHIES_FROM_VUK;
 const unsigned long MG_READY_TIMEOUT_MS = 3000UL;
 const unsigned long MG_LINK_TIMEOUT_MS = 5000UL;
 const unsigned long MG_ABSOLUTE_TIMEOUT_MS = 230000UL;
+// A Puff egy TELJES szamot jatszik vegig. A 230 masodperces hatar a
+// VUK-os Munchiesre valo: ott golyo parkol az UFO-ban, amit nem lehet
+// orokre bent hagyni. A Puffban nincs bent golyo, es a leghosszabb dal
+// 253 masodperc - a regi hatar egyszeruen elvagta a dalt a vege elott.
+// (2026-12-07, elesben: ABS_TIMEOUT a 229. masodpercben.) Ez itt mar
+// nem jatekszabaly, hanem vegso biztosito: a GUI halalat a sokkal
+// szorosabb MG_LINK_TIMEOUT_MS fogja meg.
+const unsigned long PUFF_ABSOLUTE_TIMEOUT_MS = 600000UL;
 const unsigned long MG_INPUT_PERIOD_MS = 50UL;
 const unsigned long PUFF_READY_TIMEOUT_MS = 90000UL;
 uint8_t puffRawInputMask = 0;
@@ -359,12 +367,15 @@ void MunchiesUpdate() {
   }
 
   if (munchiesMode == MG_ACTIVE) {
+    const unsigned long absoluteTimeout =
+        munchiesStartContext == PUFF_STANDALONE_CHALLENGE
+        ? PUFF_ABSOLUTE_TIMEOUT_MS : MG_ABSOLUTE_TIMEOUT_MS;
     ServiceMunchiesInputStream(now);
     if (now - munchiesLastPiAt >= MG_LINK_TIMEOUT_MS) {
       SendMunchiesAbort("LINK_TIMEOUT");
       BeginMunchiesEject();
     }
-    else if (now - munchiesModeStartedAt >= MG_ABSOLUTE_TIMEOUT_MS) {
+    else if (now - munchiesModeStartedAt >= absoluteTimeout) {
       SendMunchiesAbort("ABS_TIMEOUT");
       BeginMunchiesEject();
     }
