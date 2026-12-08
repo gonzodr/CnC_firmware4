@@ -2633,7 +2633,7 @@ boolean PollAttractServiceCombo() {
 
 boolean PollGameplayServiceEntry() {
   const unsigned long now = millis();
-  if (ServiceButtonPressed(startButton, &serviceGameStartHeld)) {
+  if (!serviceGameArmed && ServiceButtonPressed(startButton, &serviceGameStartHeld)) {
     if (now - serviceGameLastStartAt > SERVICE_GAME_START_WINDOW_MS) {
       serviceGameStartCount = 0;
     }
@@ -2643,6 +2643,7 @@ boolean PollGameplayServiceEntry() {
       serviceGameStartCount = 0;
       serviceGameArmed = HIGH;
       serviceGameArmedAt = now;
+      serviceStartHeld = HIGH; // The fifth press arms the code, it is not part of it.
       ResetServiceCombo();
       Serial.println(F("SERVICE_ARMED"));
     }
@@ -2865,6 +2866,13 @@ void intmMode() {
 
   //// Player/mode select: shoot = jatekosszam, flipperek = mode, start = inditas
   if (intmon == 3) {
+    if (PollServiceCode()) {
+      wTrig.trackStop(TRK_MUS_MODE_SELECT);
+      arcadeMenuActive = LOW;
+      intmon = 4;
+      Serial.println(F("SERVICE_MENU_ENTER"));
+      return;
+    }
     SendData(); // folyamatos pontszam/jatekosszam kuldes a GUI-nak
     if (millis() - selModeLastSendAt >= GAME_MODE_SNAPSHOT_MS) {
       if (arcadeMenuActive == HIGH) SendArcadeState(F("ARCADE_STATE"));

@@ -31,6 +31,19 @@ class ServiceMenuControlTests(unittest.TestCase):
         self.assertIn('Serial.println(F("SERVICE_ARMED"));', SKETCH)
         self.assertIn("if (PollServiceCode()) {\n    BeginServiceAbort();", SKETCH)
 
+    def test_player_selector_checks_service_code_before_start(self):
+        selector = SKETCH.split("//// Player/mode select", 1)[1]
+        self.assertLess(selector.index("if (PollServiceCode())"),
+                        selector.index("if (selArmSw == HIGH"))
+        self.assertIn('Serial.println(F("SERVICE_MENU_ENTER"));\n      return;', selector)
+
+    def test_resume_ack_is_idempotent_and_does_not_interrupt_play(self):
+        resume = LIGHTS.split('if (strcmp(s, "SERVICE_RESUME") == 0)', 1)[1]
+        resume = resume.split('strcmp(s, "SERVICE_EXIT")', 1)[0]
+        self.assertIn("if (intmon == 1 || intmon == 3)", resume)
+        self.assertIn('if (intmon == 4) Serial.println(F("SERVICE_RESUMED"));', resume)
+        self.assertIn("serviceStartHeld = SimDigitalRead(startButton) == LOW;", resume)
+
     def test_service_abort_stops_coils_but_does_not_hold_the_gui_for_drain(self):
         self.assertIn("DisableGameplayCoilsForService();", SKETCH)
         self.assertIn("StartUfoCoilPulse();", SKETCH.split("void ServiceAbortUpdate()", 1)[1])

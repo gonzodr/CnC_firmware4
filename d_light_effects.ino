@@ -502,6 +502,21 @@ void HandleControlCmd(const char* s) {
     }
     return;
   }
+  if (strcmp(s, "SERVICE_RESUME") == 0) {
+    if (intmon == 1 || intmon == 3) {
+      if (intmon == 3) wTrig.trackStop(TRK_MUS_MODE_SELECT);
+      arcadeMenuActive = LOW;
+      intmon = 4;
+      ResetServiceCombo();
+      // Do not turn a button held through reboot into a menu action.
+      serviceLeftHeld = SimDigitalRead(leftFlipperButton) == LOW;
+      serviceRightHeld = SimDigitalRead(rightflipperButton) == LOW;
+      serviceStartHeld = SimDigitalRead(startButton) == LOW;
+      serviceShootHeld = SimDigitalRead(ballShooterButton) == LOW;
+    }
+    if (intmon == 4) Serial.println(F("SERVICE_RESUMED"));
+    return;
+  }
   if (intmon == 4 && strcmp(s, "SERVICE_EXIT") == 0) {
     intmon = 1;
     numofplayers = 1;
