@@ -80,7 +80,7 @@ class BallDeliverySafetyTests(unittest.TestCase):
     def test_count_reconciles_a_departure_and_returns_atomically(self):
         reconcile = MAIN.split("void ReconcileTrustedTrough", 1)[1].split("\n}", 1)[0]
         self.assertIn("observed + 1 - troughStockBefore", reconcile)
-        self.assertIn("!troughLaneArrivalSeen", reconcile)
+        self.assertIn("deliveryConfirmed = troughLaneArrivalSeen && sourceSeen", reconcile)
         self.assertIn("LatchTroughSafetyFault(2, now)", reconcile)
         self.assertIn("BIS = observed;\n    RecordTroughReturns(returned, now);", reconcile)
 

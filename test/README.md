@@ -297,8 +297,35 @@ tüskét, a lyukas és azonos darabszámú maszkokat, a mintakimaradást, a
 pergését.
 
 A meglévő **TROUGH_SAFETY,FAULT** üzenetben a 2-es kód kiadás nélküli
-tartós készletcsökkenést, a 4-es bizonytalan kiadást jelez. A
-szenzornaplóban az 1-es kód tartós lyukas maszk, az 5-ös mintavételi rés.
+tartós készletcsökkenést, a 4-es kiadás közbeni egynél nagyobb,
+megerősített készletcsökkenést jelez. A szenzornaplóban az 1-es kód tartós
+lyukas maszk, az 5-ös mintavételi rés.
+
+Az átadás igazolásának hiánya 6-os kódot kap. A
+**TROUGH_RECHECK,6,WAITING** sor megadja az okot, a kiadás sorszámát,
+az induló és megfigyelt készletet, a maszkot és az átadási jeleket.
+Egy másodperc várakozás és legalább 500 ms friss rendezett minta után
+az átadás a meglévő fizikai bizonyítékokkal elszámolható. Ha az átadás
+nem azonosítható, az öt golyóval rendezett tár, üres kilövősáv és üres
+UFO igazolhatja a készletet. Ilyenkor csak a nettó visszatérés számolható
+el, és a lefoglalt mentés továbbra is jár. Eleve teljes tárból indított,
+igazolatlan átadást a változatlan teljes tár önmagában nem old fel.
+A rendezett teljes tár és az üres kiadási út törli a régi kiadásjelzőt.
+A félbemaradt mentést a közös kiadási ág így újra kiszolgálhatja. Ha
+kitakart távozás miatt egy ténylegesen kijátszott golyó is ide jut, a
+játékos javára döntünk, és az eredeti, igazolatlan mentését megőrizzük.
+Ebből a szabályból nem keletkezik új mentési jogosultság. A teljes
+tárból induló következő igazolatlan kísérlethez szerviz kell, ezért egy
+beragadt mechanika nem kaphat újra és újra tárimpulzust.
+A feloldás **TROUGH_RECHECK,6,RECOVERED** és **TROUGH_SAFETY,OK** sort
+küld. Az új adagolás és a labdavég az egyeztetésig vár.
+
+A handoffból átvett célzott tesztek a félbemaradt mentés kiszolgálását,
+az első golyó beszorulását, az előző kiadásból visszamaradó forrás- és
+sávjelet, a DAVE melletti visszagurulást, a recheck alatti mintavételi
+rést és az elveszett summary-nyugtát ellenőrzik. A további mutánsok
+a handoff futtatójával vizsgálhatók. A túlélés önmagában nem indok
+új firmware-feltételre.
 A meglévő GUI-feloldás **TROUGH_SAFETY,OK**. A CSV oszlopsorrendje marad.
 A bitsor 0. bitje használhatatlan tárképet vagy folyamatban lévő kiadást,
 a 9. bitje a lezáratlan kiadást jelzi.

@@ -148,12 +148,13 @@ bool SimDigitalRead(int pin){
 }
 extern boolean summaryWaitActive;
 extern boolean troughSafetyFaultLatched;
+bool troughRecheckingHarness();
 void digitalWrite(int pin,int value){
  if(pin<0||pin>=25)return;
  bool rising=value&&!outputs[pin];outputs[pin]=value;
  if(!rising||!plantEnabled)return;
  if(pin==ballTroughCoil){
-  if(troughSafetyFaultLatched)fail("feed_during_uncertainty");
+  if(troughSafetyFaultLatched || troughRecheckingHarness())fail("feed_during_uncertainty");
   issuedPulseAt=clockNow;
   physicalDepartureAt=0;seededOccupiedRoute=false;
   // A return immediately before the command can also be masked by
@@ -190,6 +191,8 @@ void delay(unsigned long ms){
 }
 
 // ACTUAL_FIRMWARE_FUNCTIONS
+
+bool troughRecheckingHarness(){return troughDelivery==TROUGH_UNCERTAIN;}
 
 int executed=0,failed=0;
 void reset(int stored,int play=0,int held=0,int lane=0){
@@ -231,8 +234,7 @@ void frame(int dt=10){
  if(nextMessages+endMessages>beforeNext){
   if(physical[R]!=5||physical[D]||physical[L]||physical[P]||physical[H]||physical[C])fail("premature_ball_end");
  }
- if(troughSafetyFaultLatched && !(troughFaultCode==4 &&
-      (returnObscuredDeparture || seededOccupiedRoute))) {
+ if(troughSafetyFaultLatched) {
   if(std::find(errors.begin(),errors.end(),"fault_with_healthy_sensors")==errors.end())
    log("fault="+std::to_string(troughFaultCode)+" stock="+std::to_string(BIS)+
        " measured="+std::to_string(troughObservedCount)+" witness="+
@@ -379,20 +381,32 @@ void fixedCases(){
  // pulse and seeing a settled drop cannot authorize that transaction.
  reset(4,1);BIP=2;AutoKick=true;save(10000);laneDelay=4200;
  runFor(3400);
- const auto fault=std::find(errors.begin(),errors.end(),"fault_with_healthy_sensors");
- if(fault!=errors.end())errors.erase(fault); // This case deliberately jams the route.
- require(BIS==4&&troughFaultCode==4&&troughDelivery==TROUGH_UNCERTAIN&&feedCommands==1,
+ require(BIS==4&&troughFaultCode==TROUGH_RECHECK_CODE&&troughDelivery==TROUGH_UNCERTAIN&&feedCommands==1,
          "source_without_lane_confirmed_delivery");
+ require(!troughSafetyFaultLatched,"recheck_mislabeled_as_latched_fault");
  result("missing_lane_witness_keeps_reservation");
+ runFor(3400);
+ require(troughDelivery==TROUGH_IDLE && troughFaultCode==0 && feedCommands==1 && physical[P]==2,
+         "late_lane_arrival_did_not_recover");
+ result("late_lane_arrival_recovers");
 
  // Legacy lane/ADC alone cannot distinguish this trace from a rollback
  // and a jammed feed. Keep the reservation and suppress further pulses.
  reset(3,2);BIP=3;AutoKick=true;save(15000);feedDelay=70;
  later(P,C,10);later(C,R,70);
- runFor(4200);
- require(troughFaultCode==4&&troughDelivery==TROUGH_UNCERTAIN&&BIS==3&&feedCommands==1,
+ for(int i=0;i<420 && troughDelivery!=TROUGH_UNCERTAIN;i++)frame();
+ require(troughFaultCode==TROUGH_RECHECK_CODE&&troughDelivery==TROUGH_UNCERTAIN&&BIS==3&&feedCommands==1,
          "ambiguous_net_zero_was_released");
  result("ambiguous_zero_net_stops");
+ ballsaversw=false;
+ drain(physical[P]);
+ runFor(1000);
+ require(troughDelivery==TROUGH_UNCERTAIN && feedCommands==1 && nextMessages==0,
+         "recovered_before_recheck_window");
+ runFor(3500);
+ require(troughDelivery==TROUGH_IDLE && troughFaultCode==0 && nextMessages==1 && feedCommands==1,
+         "full_rack_did_not_resume_round");
+ result("ambiguous_full_rack_recovers_without_service");
 
  // A feed and an old return can hide the lower-count observation entirely.
  reset(4,0);AutoKick=true;save(20000);QueueDaveSave(clockNow);returnDelay=40;later(C,R,returnDelay);
@@ -484,27 +498,105 @@ void fixedCases(){
          !serviceAbortActive,"service_late_delivery_did_not_collect");
  result("service_collects_in_flight_ball");
 
+ // Coil jam from a full rack: no ball end, no second pulse, service clears it.
+ reset(5);firstplay=true;feedDelay=600000;runFor(8000);
+ require(feedCommands==1&&troughDelivery==TROUGH_UNCERTAIN&&troughFaultCode==TROUGH_RECHECK_CODE&&
+         !troughSafetyFaultLatched&&nextMessages==0,"jammed_first_ball_resolved_without_service");
+ events.clear();intmon=4;serviceAbortActive=true;runFor(2500);
+ require(serviceDrainedMessages==1&&troughDelivery==TROUGH_IDLE&&BIS==5,"service_did_not_clear_jam");
+ result("jam_from_full_rack_holds",true);
+ // Jammed DAVE replacement from four; the DAVE ball completes the rack.
+ // Model a failed pulse. The owed save must still be served after collection.
+ reset(4,1);AutoKick=true;manual=false;save(3000);feedDelay=600000;
+ move(P,C);QueueDaveSave(clockNow);runFor(300);
+ require(feedCommands==1&&pendingDaveSaves==1,"dave_jam_fixture");
+ events.clear();feedDelay=20;later(C,R,2500);
+ {bool saw=false;for(int i=0;i<900&&feedCommands<2;i++){frame();if(troughDelivery==TROUGH_UNCERTAIN)saw=true;}
+  require(saw,"dave_jam_no_recheck");}
+ require(BIS==5 && feedCommands==2 && expectedSidelaneReturns==0 &&
+         pendingDaveSaves==1,"full_rack_resync_left_delivery_busy_or_lost_owed_save");
+ runFor(9000);
+ require(feedCommands==2&&physical[P]==1&&pendingDaveSaves==0&&nextMessages==0&&troughDelivery==TROUGH_IDLE,
+         "jammed_dave_save_not_retried_once");
+ result("jam_from_four_retries_owed_save");
+
+ // A real departure may be hidden by an exactly simultaneous return.
+ // Once all balls are home, pay the unconfirmed save once.
+ reset(3,2);BIP=3;AutoKick=true;manual=false;pendingBallSaves=1;feedDelay=70;
+ later(P,C,10);later(C,R,70);
+ for(int i=0;i<420 && troughDelivery!=TROUGH_UNCERTAIN;i++)frame();
+ require(troughDelivery==TROUGH_UNCERTAIN && feedCommands==1 &&
+         pendingBallSaves==1,"ambiguous_save_fixture");
+ drain(physical[P]);runFor(7000);
+ require(feedCommands==2 && physical[P]==1 && pendingBallSaves==0 &&
+         nextMessages==0 && troughDelivery==TROUGH_IDLE,"ambiguous_save_lost_or_duplicated");
+ result("ambiguous_owed_save_retried_once");
+ // The departure witness of an earlier feed must not vouch for the next one.
+ reset(3,2);BIP=4;multiball=3;AutoKick=true;manual=false;save(30000);
+ for(int i=0;i<2000&&feedCommands<2;i++)frame();
+ require(feedCommands==2,"two_feed_fixture");
+ move(P,C);later(C,R,60);
+ {bool saw=false;for(int i=0;i<400;i++){frame();if(troughDelivery==TROUGH_UNCERTAIN)saw=true;}
+  require(saw,"stale_departure_vouched_for_new_feed");}
+ result("fresh_departure_per_feed");
+
+ // A DAVE replacement in multiball must not assume its source: a jammed
+ // pulse plus another ball rolling back to the lane stays unconfirmed.
+ reset(3,2);BIP=2;multiball=1;AutoKick=true;manual=false;save(20000);feedDelay=600000;
+ move(P,C);QueueDaveSave(clockNow);
+ for(int i=0;i<200&&!feedCommands;i++)frame();
+ require(feedCommands==1&&lastTroughFeedReason==3,"multiball_dave_fixture");
+ later(P,L,300);
+ {bool saw=false;for(int i=0;i<350;i++){frame();if(troughDelivery==TROUGH_UNCERTAIN)saw=true;}
+  require(saw,"multiball_dave_trusted_rollback_as_delivery");}
+ events.clear();result("multiball_dave_needs_source");
+ // A ball stuck between trough and lane: the earlier lane arrival must not vouch for it.
+ reset(3,2);BIP=4;multiball=3;AutoKick=true;manual=false;save(30000);
+ for(int i=0;i<2000&&!(feedCommands==1&&troughDelivery==TROUGH_IDLE&&physical[P]==3);i++)frame();
+ require(feedCommands==1&&physical[P]==3,"stuck_route_fixture");
+ laneDelay=600000;
+ for(int i=0;i<600&&feedCommands<2;i++)frame();
+ {bool saw=false;for(int i=0;i<500;i++){frame();if(troughDelivery==TROUGH_UNCERTAIN)saw=true;}
+  require(saw&&feedCommands==2,"stale_lane_arrival_closed_stuck_delivery");}
+ events.clear();result("fresh_lane_arrival_per_feed");
+ // One delayed scan during recheck must not change its reason or its age.
+ reset(3,2);BIP=3;AutoKick=true;manual=false;save(15000);feedDelay=70;
+ later(P,C,10);later(C,R,70);
+ for(int i=0;i<420 && troughDelivery!=TROUGH_UNCERTAIN;i++)frame();
+ const auto recheckStarted=troughFaultSince;
+ frame(100);frame();
+ require(troughFaultCode==TROUGH_RECHECK_CODE && troughFaultSince==recheckStarted &&
+         !troughObservedConfirmed && feedCommands==1,"sample_gap_overwrote_recheck");
+ result("recheck_survives_sample_gap");
+ // A lost GUI ACK must still release an otherwise ready next ball.
+ reset(5);firstplay=true;summaryWaitActive=true;summaryWaitStartedAt=clockNow;
+ runFor(14900);
+ require(feedCommands==0,"summary_timeout_released_early");
+ runFor(3500);
+ require(!summaryWaitActive && feedCommands==1 && physical[P]==1,
+         "summary_timeout_did_not_release_ball");
+ result("summary_timeout_releases_ball");
+
+ // The lane can reopen before a rolling ball comes back. With no older
+ // feed timer running, only the lane clearance prevents an early feed.
+ reset(3,1,0,1);BIP=3;AutoKick=true;manual=false;save(10000);
+ for(int i=0;i<300 && physical[L];i++)frame();
+ require(physical[L]==0&&launchCommands==1,"lane_rollback_fixture");
+ later(P,L,250);
+ runFor(450);
+ require(physical[L]==1&&feedCommands==0,"feed_before_delayed_rollback");
+ runFor(5500);
+ require(physical[P]==3&&feedCommands==1,"lane_never_reopened_for_feed");
+ result("delayed_rollback_holds_route");
+
 }
 
 bool verifyCollectionAfterUncertain(){
- if(troughDelivery!=TROUGH_UNCERTAIN || troughFaultCode!=4 ||
+ if(troughDelivery!=TROUGH_UNCERTAIN || troughFaultCode!=TROUGH_RECHECK_CODE ||
     (!returnObscuredDeparture && !seededOccupiedRoute))return false;
- const int feeds=feedCommands;
- const int rounds=nextMessages+endMessages;
- // Stop issuing balls, let any chute/route finish, then collect the rack.
- for(int i=0;i<8;i++){
-  if(physical[P])drain(physical[P]);
-  runFor(1000);
-  if(physical[R]==5)break;
- }
- runFor(1100);
- require(physical[R]==5 && feedCommands==feeds && nextMessages+endMessages==rounds,
-         "uncertainty_did_not_hold_until_service");
- serviceAbortActive=true;
- serviceAbortFullSince=clockNow-600;
- require(RecoverTroughAfterService() && !troughSafetyFaultLatched &&
-         troughDelivery==TROUGH_IDLE && BIS==5,"uncertain_collection_did_not_recover");
- serviceAbortActive=false;
+ // Any remaining ambiguity is counted separately and cannot pass as a
+ // completed game. An injected stuck route is covered by its fixed case.
+ fail("uncertainty_remained_after_collection");
  return true;
 }
 
@@ -526,7 +618,7 @@ void randomized(int seeds,bool held){
   ballsaversw=false;ballsavetimer=0;
   // Up to five already-earned replacements remain owed at expiry. Allow their
   // serialized delivery (roughly 3 s each) plus return/confirmation time.
-  for(int round=0;round<20;round++){
+  for(int round=0;round<30;round++){
    if(physical[P])drain(physical[P]);
    runFor(1000,5+rng()%26);if(nextMessages)break;
   }

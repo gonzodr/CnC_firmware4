@@ -623,6 +623,8 @@ const unsigned long TROUGH_SAFETY_REPORT_MS = 2000UL;
 const unsigned long TROUGH_PULSE_MS = 50UL;
 const unsigned long TROUGH_DEPARTURE_WITNESS_MS = 60UL;
 const unsigned long TROUGH_ARRIVAL_TIMEOUT_MS = 2000UL;
+const unsigned long TROUGH_RECHECK_DELAY_MS = 1000UL;
+const uint8_t TROUGH_RECHECK_CODE = 6;
 const unsigned long SHOOTER_SWITCH_DEBOUNCE_MS = 25UL;
 const unsigned long SHOOTER_CLEAR_MS = 500UL;
 const unsigned long BALL_DRAIN_CONFIRM_MS = 400UL;
@@ -1410,8 +1412,9 @@ void ObserveTroughShooter(unsigned long now, boolean continuous) {
   shooterLaneClosed = closed;
   if (!closed) {
     shooterOpenedAt = now;
-  } else if ((troughDelivery == TROUGH_PULSE || troughDelivery == TROUGH_IN_TRANSIT) &&
-             shooterRawSince - troughFeedStartedAt <= TROUGH_ARRIVAL_TIMEOUT_MS) {
+  } else if (troughDelivery == TROUGH_UNCERTAIN ||
+             ((troughDelivery == TROUGH_PULSE || troughDelivery == TROUGH_IN_TRANSIT) &&
+              shooterRawSince - troughFeedStartedAt <= TROUGH_ARRIVAL_TIMEOUT_MS)) {
     troughLaneArrivalSeen = HIGH;
   }
 }
@@ -1465,9 +1468,28 @@ void LatchTroughSafetyFault(uint8_t code, unsigned long now) {
   SendTroughSafetyState();
 }
 
+void BeginTroughRecheck(unsigned long now) {
+  troughDelivery = TROUGH_UNCERTAIN;
+  SetTroughFault(TROUGH_RECHECK_CODE, now);
+  ResetBallDrainQualification();
+  SendTroughSafetyState();
+  Serial.print(F("TROUGH_RECHECK,")); Serial.print(TROUGH_RECHECK_CODE);
+  Serial.print(F(",WAITING,"));
+  if (!troughLaneArrivalSeen) Serial.print(F("LANE_ARRIVAL_UNCONFIRMED"));
+  else Serial.print(F("SOURCE_DEPARTURE_UNCONFIRMED"));
+  Serial.print(F(",feed=")); Serial.print(troughFeedSeq);
+  Serial.print(F(",before=")); Serial.print(troughStockBefore);
+  Serial.print(F(",observed=")); Serial.print(troughObservedCount);
+  Serial.print(F(",mask=")); Serial.print(troughStableMask);
+  Serial.print(F(",confirmed=")); Serial.print(troughObservedConfirmed ? 1 : 0);
+  Serial.print(F(",lane_seen=")); Serial.print(troughLaneArrivalSeen ? 1 : 0);
+  Serial.print(F(",source_seen=")); Serial.print(troughDepartureSeen ? 1 : 0);
+  Serial.print(F(",recheck_delay_ms=")); Serial.println(TROUGH_RECHECK_DELAY_MS);
+}
+
 void ServiceTroughSafety() {
   if (millis() - troughSafetyLastReportAt < TROUGH_SAFETY_REPORT_MS) return;
-  if (troughSafetyFaultLatched == HIGH) {
+  if (troughSafetyFaultLatched == HIGH || troughDelivery == TROUGH_UNCERTAIN) {
     SendTroughSafetyState();
   } else if (trustedTroughInitialized == HIGH) {
     // Resynchronize a reconnected GUI, including a lost recovery message.
@@ -1518,25 +1540,46 @@ void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
   }
   if (troughSafetyFaultLatched || troughDelivery == TROUGH_PULSE) return;
 
-  if (troughDelivery == TROUGH_IN_TRANSIT) {
+  const boolean rechecking = troughDelivery == TROUGH_UNCERTAIN;
+  if (rechecking && now - troughFaultSince < TROUGH_RECHECK_DELAY_MS + TROUGH_SETTLE_MS) return;
+  if (troughDelivery == TROUGH_IN_TRANSIT || rechecking) {
     // The intermediate one-ball drop can witness departure even if the
     // settled stock has since risen. From a full rack (or a sole DAVE ball in
     // the return chute) no other ball can explain a fresh lane arrival.
-    if (!troughLaneArrivalSeen ||
-        !(troughDepartureSeen || troughStockBefore == TROUGH_BALL_COUNT || troughSoleDaveBall) ||
-        observed + 1 < troughStockBefore) return;
+    const boolean sourceSeen = troughDepartureSeen ||
+                               troughStockBefore == TROUGH_BALL_COUNT || troughSoleDaveBall;
+    const boolean deliveryConfirmed = troughLaneArrivalSeen && sourceSeen &&
+                                      observed + 1 >= troughStockBefore;
+    // Five accounted-for balls allow resync even when the original delivery
+    // cannot be attributed. Keep its reserved save owed in that case.
+    const boolean resyncFullRack = rechecking && troughStockBefore < TROUGH_BALL_COUNT &&
+                                   TroughFullAndClear(now);
+    if (!deliveryConfirmed && !resyncFullRack) return;
     if (observed == TROUGH_BALL_COUNT && !TroughFullAndClear(now)) return;
 
-    const uint8_t returned = observed + 1 - troughStockBefore;
-    if (troughSaveReserved) {
+    const uint8_t returned = deliveryConfirmed ? observed + 1 - troughStockBefore
+                                              : observed - troughStockBefore;
+    if (deliveryConfirmed && troughSaveReserved) {
       if (lastTroughFeedReason == 3 && pendingDaveSaves != 0) pendingDaveSaves--;
       if (lastTroughFeedReason != 3 && pendingBallSaves != 0) pendingBallSaves--;
     }
     troughSaveReserved = LOW;
     troughDelivery = TROUGH_IDLE;
+    // A reconciled full rack already proved the lane and UFO are clear.
+    // A failed feed never gets a shooter kick to clear this flag.
+    if (observed == TROUGH_BALL_COUNT) shoot = LOW;
     ballDrainArmed = HIGH;
     BIS = observed;
     RecordTroughReturns(returned, now);
+    if (rechecking) {
+      Serial.print(F("TROUGH_RECHECK,")); Serial.print(TROUGH_RECHECK_CODE);
+      Serial.print(F(",RECOVERED,"));
+      Serial.print(deliveryConfirmed ? F("DELIVERY_CONFIRMED") : F("FULL_RACK_RESYNC"));
+      Serial.print(F(",feed=")); Serial.print(troughFeedSeq);
+      Serial.print(F(",stock=")); Serial.println(BIS);
+      Serial.println(F("TROUGH_SAFETY,OK"));
+      troughSafetyLastReportAt = now;
+    }
   } else {
     if (observed < BIS) {
       LatchTroughSafetyFault(2, now);
@@ -1568,7 +1611,8 @@ void UpdateBallTrough() {
   troughSampled = HIGH;
   ExpireDaveReturns(now);
 
-  if (troughDelivery == TROUGH_IN_TRANSIT && troughObservedValid &&
+  if ((troughDelivery == TROUGH_IN_TRANSIT || troughDelivery == TROUGH_UNCERTAIN) &&
+      troughObservedValid &&
       troughObservedCount + 1 == troughStockBefore &&
       now - troughMaskSince >= TROUGH_DEPARTURE_WITNESS_MS) {
     // Corroboration for the lane edge only. The shared 500 ms window
@@ -1584,14 +1628,13 @@ void UpdateBallTrough() {
     const unsigned long limit = TROUGH_ARRIVAL_TIMEOUT_MS + (troughLaneArrivalSeen
         ? TROUGH_SETTLE_MS : SHOOTER_SWITCH_DEBOUNCE_MS + TROUGH_MAX_SAMPLE_GAP_MS);
     if ((!troughLaneArrivalSeen || !sourceSeen) && now - troughFeedStartedAt > limit) {
-      troughDelivery = TROUGH_UNCERTAIN;
-      LatchTroughSafetyFault(4, now);
+      BeginTroughRecheck(now);
     } else if (troughObservedConfirmed && troughObservedCount + 1 < troughStockBefore) {
       troughDelivery = TROUGH_UNCERTAIN;
       LatchTroughSafetyFault(4, now);
     }
   }
-  if (troughKnownMask == 0x1FU && !troughObservedValid &&
+  if (troughDelivery != TROUGH_UNCERTAIN && troughKnownMask == 0x1FU && !troughObservedValid &&
       now - troughMaskSince >= TROUGH_SETTLE_MS) SetTroughFault(1, now);
 
   if (TroughTrustedPhysicalMatch() && TroughFullAndClear(now) &&
