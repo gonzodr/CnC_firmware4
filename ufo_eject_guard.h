@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-static const uint32_t UFO_EJECT_REARM_MS = 3000UL;
+static const uint32_t UFO_EJECT_REARM_MS = 2000UL;
 static const uint32_t UFO_CLEAR_STABLE_MS = 150UL;
 static const uint16_t UFO_RELEASE_HYSTERESIS = 40U;
 
@@ -12,37 +12,39 @@ static const uint16_t UFO_RELEASE_HYSTERESIS = 40U;
 struct UfoEjectGuard {
   bool waiting = false;
   bool clearTiming = false;
+  bool cleared = false;
   uint32_t ejectAt = 0;
   uint32_t clearAt = 0;
 
   void reset() {
     waiting = false;
     clearTiming = false;
+    cleared = false;
   }
 
   void begin(uint32_t now) {
     waiting = true;
     clearTiming = false;
+    cleared = false;
     ejectAt = now;
   }
 
   bool blocks(int sensor, uint16_t threshold, uint32_t now) {
     if (!waiting) return false;
-    if (uint32_t(now - ejectAt) < UFO_EJECT_REARM_MS) {
-      clearTiming = false;
-      return true;
+    if (!cleared) {
+      uint16_t releaseAt = threshold + UFO_RELEASE_HYSTERESIS;
+      if (releaseAt > 1023U) releaseAt = 1023U;
+      if (sensor < releaseAt) {
+        clearTiming = false;
+      } else if (!clearTiming) {
+        clearTiming = true;
+        clearAt = now;
+      } else if (uint32_t(now - clearAt) >= UFO_CLEAR_STABLE_MS) {
+        // Keep the observed release if another ball enters during cooldown.
+        cleared = true;
+      }
     }
-    uint16_t releaseAt = threshold + UFO_RELEASE_HYSTERESIS;
-    if (releaseAt > 1023U) releaseAt = 1023U;
-    if (sensor < releaseAt) {
-      clearTiming = false;
-      return true;
-    }
-    if (!clearTiming) {
-      clearTiming = true;
-      clearAt = now;
-    }
-    if (uint32_t(now - clearAt) < UFO_CLEAR_STABLE_MS) return true;
+    if (!cleared || uint32_t(now - ejectAt) < UFO_EJECT_REARM_MS) return true;
     waiting = false;
     clearTiming = false;
     return false;

@@ -3371,7 +3371,7 @@ void UpdateUfoCoilPulse() {
   if (millis() - ufoCoilPulseStartedAt < UFO_COIL_PULSE_MS) return;
   digitalWrite(ufoCoil, LOW);
   ufoCoilPulseActive = LOW;
-  // A teljes 3 mp-es piheno a tekercs kikapcsolasatol szamit.
+  // A teljes 2 mp-es piheno a tekercs kikapcsolasatol szamit.
   ufoEjectGuard.begin(millis());
 }
 
@@ -5569,6 +5569,11 @@ void ResumeUfoLotteryAudio() {
 void UFOO() {
   UpdateUfoCoilPulse();
   unsigned long now = millis();
+  // Observe clearance during the post-eject animation too. The trough scan
+  // already samples A5, so this check does not need another ADC burst.
+  const boolean ejectBlocked = ufoEjectGuard.waiting &&
+      (!TroughSampleFresh(now) ||
+       ufoEjectGuard.blocks(sensorLogRaw[5], analogThreshold[5], now));
   UpdateSpaceCokeAudioCue();
   if (ufoWheelWaiting) {
     UpdateUfoWheelPresentation();
@@ -5579,13 +5584,11 @@ void UFOO() {
   }
 
   // Csak addig merunk, amig egy uj golyot keresunk. Stabil talalat utan az
-  // ufoshoot/minigame allapot reteszeli az esemenyt. Kidobas utan 3 mp
-  // piheno ES stabilan ures szenzor kell, mielott uj golyot elfogadunk.
+  // ufoshoot/minigame allapot reteszeli az esemenyt. Az uj talalat a 2 mp-es
+  // piheno utan fogadhato el, ha kozben mar lattunk stabilan ures szenzort.
   boolean stableBallPresent = false;
   if (ufoInactivesw == 0 && ufoshoot == 0) {
     ufoanalog = AnalogSensorReadStable(PIN_A5);
-    const boolean ejectBlocked = ufoEjectGuard.blocks(
-        ufoanalog, analogThreshold[5], now);
     if (ufoCoilPulseActive == HIGH || ejectBlocked || MunchiesWaitingForUfoClear()) {
       // A kidobas utan csak a felengedesre varunk. Uj golyot addig nem
       // fogadunk el, es a 40 ADC-egyseges hiszterezis kiszuri a hataron

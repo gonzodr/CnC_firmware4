@@ -240,10 +240,11 @@ extra adagolast; idotullepes utan nincs uj szint vagy golyovisszapotlas.
 
 ### UFO-kidobas ujraelesitesi regresszio (2026-10-04)
 
-A kidobas egyetlen 50 ms-os impulzus. A tekercs kikapcsolasatol 3000 ms-ig
-nem fogadunk el uj UFO-talalatot; utana a szenzornak legalabb 150 ms-ig
-folyamatosan uresnek kell lennie (kuszob + 40 ADC hiszterezis). Ha a golyo
-bent marad, a normal UFO-logika nem kezdi ujra a jutalom/kidobas ciklust.
+A kidobas egyetlen 50 ms-os impulzus. A tekercs kikapcsolasatol 2000 ms-ig
+nem fogadunk el uj UFO-talalatot. A szenzor legalabb 150 ms-os ures allapotat
+(kuszob + 40 ADC hiszterezis) mar a piheno alatt merjuk, es a gyors
+visszaerkezes nem torli ezt a bizonyitekot. Ha a golyo vegig bent marad,
+a normal UFO-logika nem kezdi ujra a jutalom/kidobas ciklust.
 A Munchies kulon, egyszeri retry-a tovabbra is megmarad, de ugyanazt az
 egyszeri impulzus-helpert hasznalja es ujrainditja az ujraelesitesi vedelmet.
 
@@ -254,7 +255,7 @@ visszater: nem hasonlitunk regi `now` mintat frissebb timerhez. Igy a
 Forras-integracio: `python -B -m unittest discover -s test -p test_ufo_eject_guard.py`.
 Tenyleges guard viselkedes: `g++ -std=c++11 test/ufo_eject_guard_test.cpp -o /tmp/ufo-guard-test`
 majd `/tmp/ufo-guard-test` (Windows/MSVC: `cl /EHsc test/ufo_eject_guard_test.cpp`).
-Ez lefedi a 3 mp-es pihenot, a stabil ures jelet, pergést, hiszterezist,
+Ez lefedi a 2 mp-es pihenot, a piheno alatti visszaerkezest, a stabil ures jelet, pergést, hiszterezist,
 millis() atfordulast, nullas idobelyeget, retry-t es resetet. A tekercs
 valodi mozgasat es a tap viselkedeset tovabbra is a gepen kell tesztelni.
 

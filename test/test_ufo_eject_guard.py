@@ -13,8 +13,8 @@ HEADER = (ROOT / "ufo_eject_guard.h").read_text(encoding="utf-8")
 
 
 class UfoEjectGuardTests(unittest.TestCase):
-    def test_guard_requires_three_seconds_and_stable_clear(self):
-        self.assertIn("UFO_EJECT_REARM_MS = 3000UL", HEADER)
+    def test_guard_requires_two_seconds_and_stable_clear(self):
+        self.assertIn("UFO_EJECT_REARM_MS = 2000UL", HEADER)
         self.assertIn("UFO_CLEAR_STABLE_MS = 150UL", HEADER)
         self.assertIn("UFO_RELEASE_HYSTERESIS = 40U", HEADER)
         self.assertIn('#include "ufo_eject_guard.h"', MAIN)

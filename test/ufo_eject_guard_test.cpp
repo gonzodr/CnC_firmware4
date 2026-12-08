@@ -7,13 +7,14 @@ int main() {
   UfoEjectGuard guard;
   assert(!guard.blocks(0, 120, 0)); // Initial state accepts the first ball.
 
+  // Cabinet trace: release, then a ball comes back about a second later.
   guard.begin(1000);
-  assert(guard.blocks(997, 120, 1000));
-  assert(guard.blocks(997, 120, 3999)); // Empty during cooldown does not rearm.
-  assert(guard.blocks(997, 120, 4000)); // Start the 150 ms clear confirmation.
-  assert(guard.blocks(997, 120, 4149));
-  assert(!guard.blocks(997, 120, 4150));
-  assert(!guard.blocks(0, 120, 4151)); // A new real ball is now eligible.
+  assert(guard.blocks(0, 120, 1000));
+  assert(guard.blocks(570, 120, 1100));
+  assert(guard.blocks(570, 120, 1250)); // Empty interval recorded during cooldown.
+  assert(guard.blocks(0, 120, 2100));
+  assert(guard.blocks(0, 120, 2999));
+  assert(!guard.blocks(0, 120, 3000)); // The occupied VUK is eligible again.
 
   guard.begin(5000);
   for (uint32_t now = 5000; now < 20000; now += 10) {
@@ -36,22 +37,23 @@ int main() {
   assert(!guard.blocks(1023, 1000, 3160));
 
   guard.begin(UINT32_MAX - 1000U);
-  assert(guard.blocks(997, 120, 1998)); // Cooldown spans millis() rollover.
-  assert(guard.blocks(997, 120, 1999));
-  assert(guard.blocks(997, 120, 2148));
-  assert(!guard.blocks(997, 120, 2149));
+  assert(guard.blocks(997, 120, UINT32_MAX - 999U));
+  assert(guard.blocks(997, 120, UINT32_MAX - 849U));
+  assert(guard.blocks(0, 120, 998)); // Cooldown spans millis() rollover.
+  assert(!guard.blocks(0, 120, 999));
 
-  guard.begin(UINT32_MAX - 3099U);
+  guard.begin(UINT32_MAX - 2099U);
   assert(guard.blocks(997, 120, UINT32_MAX - 99U));
   assert(guard.blocks(997, 120, 49)); // Clear confirmation also spans rollover.
   assert(!guard.blocks(997, 120, 50));
 
   guard.begin(1000);
-  assert(guard.blocks(997, 120, 4000));
-  guard.begin(4050); // Any intentional retry restarts the full cooldown.
-  assert(guard.blocks(997, 120, 7049));
-  assert(guard.blocks(997, 120, 7050));
-  assert(!guard.blocks(997, 120, 7200));
+  assert(guard.blocks(997, 120, 1100));
+  assert(guard.blocks(997, 120, 1250));
+  guard.begin(2050); // Any intentional retry restarts the full cooldown and clear evidence.
+  assert(guard.blocks(0, 120, 4050));
+  assert(guard.blocks(997, 120, 4060));
+  assert(!guard.blocks(997, 120, 4210));
 
   guard.begin(1000);
   guard.reset();
