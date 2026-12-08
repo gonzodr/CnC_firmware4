@@ -82,7 +82,7 @@ void AbortMunchiesForService() {
   munchiesWaitForUfoClear = false;
   munchiesStartContext = MUNCHIES_FROM_VUK;
   StopUfoCoilPulse();
-  digitalWrite(ufoCoil, LOW);
+  WriteLoggedCoil(ufoCoil, LOW);
 }
 
 uint16_t MunchiesUfoReleaseThreshold() {
@@ -146,7 +146,7 @@ void StartMunchiesMode(uint8_t context) {
   // A fizikai flipper ne mozogjon a videojatek gombnyomasaira.
   digitalWrite(leftFlipperBat, LOW);
   digitalWrite(rightFlipperBat, LOW);
-  digitalWrite(ufoCoil, LOW);
+  WriteLoggedCoil(ufoCoil, LOW);
   if (context == PUFF_STANDALONE_CHALLENGE) {
     DisableGameplayCoilsForService();
     wTrig.stopAllTracks(); // A Puff soundtrack is played by the Pi.
@@ -173,7 +173,7 @@ void BeginMunchiesEject() {
     munchiesWaitForUfoClear = false;
     digitalWrite(leftFlipperBat, LOW);
     digitalWrite(rightFlipperBat, LOW);
-    digitalWrite(ufoCoil, LOW);
+    WriteLoggedCoil(ufoCoil, LOW);
     StandaloneMunchiesRunFinished();
     return;
   }
@@ -396,7 +396,7 @@ void MunchiesUpdate() {
       int sensor = AnalogSensorReadStable(PIN_A5);
       if (sensor < MunchiesUfoReleaseThreshold() && now - munchiesEjectAt < 1500UL) return;
       StopUfoCoilPulse();
-      digitalWrite(ufoCoil, LOW);
+      WriteLoggedCoil(ufoCoil, LOW);
       munchiesMode = MG_IDLE;
       munchiesLight = MG_LIGHT_IDLE;
       munchiesStartContext = MUNCHIES_FROM_VUK;

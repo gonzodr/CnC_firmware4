@@ -14,8 +14,8 @@
 //   nevtablazat elcsuszasa is kiderul. Egy puszta index csendben hazudna.
 //
 // KOLTSEG
-//   Kikapcsolva nulla: a ServiceSwitchLog() elso sora visszater. Bekapcsolva
-//   legfeljebb 5 ms-onkent 34 digitalRead, a fociklus tenyleges utemeben.
+//   Jatekban ugyanez a scan figyeli a palyaaktivitas jeleit a labdakereseshez.
+//   Legfeljebb 5 ms-onkent 34 digitalRead, a fociklus tenyleges utemeben.
 //   A minimum idokoz nem debounce es nem garantalt mintaveteli periodus;
 //   az eszlelt perges is megjelenhet, es egy lassu fociklus rovid allapotot
 //   kihagyhat. A log igy a firmware altal eszlelt bemeneteket mutatja.
@@ -63,6 +63,7 @@ const uint8_t SWITCH_LOG_COUNT = sizeof(SWITCH_LOG_PINS);
 const unsigned long SWITCH_LOG_SCAN_MS = 5UL;
 
 boolean switchLogEnabled = LOW;
+boolean switchScanReady = LOW;
 unsigned long switchLogLastScanAt = 0;
 uint8_t switchLogState[(sizeof(SWITCH_LOG_PINS) + 7) / 8];
 
@@ -96,6 +97,7 @@ void StartSwitchLog() {
   }
   Serial.println();
   switchLogEnabled = HIGH;
+  switchScanReady = HIGH;
   switchLogLastScanAt = 0;
 }
 
@@ -105,7 +107,11 @@ void StopSwitchLog() {
 }
 
 void ServiceSwitchLog() {
-  if (switchLogEnabled == LOW) return;
+  const bool observePlayfield = intmon == 0;
+  if (!switchLogEnabled && !observePlayfield) {
+    switchScanReady = LOW;
+    return;
+  }
   unsigned long now = millis();
   if (switchLogLastScanAt != 0 && now - switchLogLastScanAt < SWITCH_LOG_SCAN_MS) {
     return;
@@ -114,8 +120,11 @@ void ServiceSwitchLog() {
   for (uint8_t i = 0; i < SWITCH_LOG_COUNT; i++) {
     uint8_t pin = SwitchLogPin(i);
     boolean value = (SimDigitalRead(pin) == HIGH);
-    if (value == SwitchLogStoredBit(i)) continue;
+    if (switchScanReady && value == SwitchLogStoredBit(i)) continue;
     SwitchLogSetBit(i, value);
+    if (!switchScanReady) continue;
+    if (observePlayfield && !value) ObserveBallSearchSwitch(pin, now);
+    if (!switchLogEnabled) continue;
     // SW,<lab>,<allapot>,<firmware ms>
     Serial.print(F("SW,"));
     Serial.print(pin);
@@ -124,4 +133,5 @@ void ServiceSwitchLog() {
     Serial.print(',');
     Serial.println(now);
   }
+  switchScanReady = HIGH;
 }

@@ -116,6 +116,19 @@ void CoilGuardReport() {
     }
   }
 }
+
+bool CoilGuardPulseAllowed(uint8_t pin) {
+  volatile uint8_t* out = portOutputRegister(digitalPinToPort(pin));
+  const uint8_t mask = digitalPinToBitMask(pin);
+  for (const GuardCoil& coil : guardCoils) {
+    if (coil.outReg != out || coil.mask != mask) continue;
+    noInterrupts();
+    const bool ready = coil.lockout == 0;
+    interrupts();
+    return ready;
+  }
+  return false;
+}
 /////////////////////////////////////////////////
 /////////////////////////////////////////////////
 //// End Coil Guard Rutin

@@ -35,6 +35,7 @@ constexpr unsigned long UFO_COIL_PULSE_MS=50;
 bool ufoCoilPulseActive=false;
 unsigned long ufoCoilPulseStartedAt=0;
 UfoEjectGuard ufoEjectGuard;
+VukRecoveryState vukRecovery = VUK_RECOVERY_IDLE;
 constexpr int LED_BALLSAVE=0,HURRY_ZONE_BALLSAVE=0,GAME_COOP=1,GAME_QUICK=2;
 constexpr int TRK_VO_CHONG_EXTRA_BALL_A=1,TRK_CHEECHYEAH=2,TRK_VO_CHEECH_BALL_LAUNCH_A=3;
 constexpr int TRK_VO_CHEECH_BALL_SAVE_A=4,TRK_MISSU=5,TRK_LARDASS=6,TRK_BIGJOINT=7,TRK_THEME=8;
@@ -174,6 +175,7 @@ void digitalWrite(int pin,int value){
  }
  if(pin==ufoCoil&&physical[H])later(H,P,70);
 }
+void WriteLoggedCoil(int pin, bool on) { digitalWrite(pin, on); }
 // Inserted functions reference summaryWaitActive, declared in the actual globals.
 // A forward declaration is sufficient for the plant permission check above.
 struct SerialStub {

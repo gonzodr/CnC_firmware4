@@ -17,9 +17,9 @@ class BallDeliverySafetyTests(unittest.TestCase):
         self.assertIn("!ShooterRouteClear(now)", begin)
         self.assertIn("troughStockBefore = BIS;", begin)
         self.assertIn("troughDelivery = TROUGH_PULSE;", begin)
-        self.assertIn("digitalWrite(ballTroughCoil, HIGH);", begin)
+        self.assertIn("WriteLoggedCoil(ballTroughCoil, HIGH);", begin)
         self.assertNotRegex(begin, r"BIS\s*(?:--|[+\-]?=(?!=))")
-        self.assertEqual(MAIN.count("digitalWrite(ballTroughCoil, HIGH);"), 1)
+        self.assertEqual(MAIN.count("WriteLoggedCoil(ballTroughCoil, HIGH);"), 1)
 
     def test_observation_runs_before_game_mode_and_lifecycle_decisions(self):
         loop = MAIN.split("void loop() {", 1)[1].split("\n}", 1)[0]
@@ -57,7 +57,7 @@ class BallDeliverySafetyTests(unittest.TestCase):
         self.assertIn("StartUfoCoilPulse();", start.group(1))
         ufo = MAIN.split("void UFOO() {", 1)[1].split("//// End UFO Rutin", 1)[0]
         self.assertIn("UpdateUfoCoilPulse();", ufo)
-        self.assertNotIn("digitalWrite(ufoCoil, HIGH);", ufo)
+        self.assertNotIn("WriteLoggedCoil(ufoCoil, HIGH);", ufo)
 
     def test_flippers_are_not_registered_with_coil_guard(self):
         self.assertIn("#define GUARD_COILS 8", GUARD)

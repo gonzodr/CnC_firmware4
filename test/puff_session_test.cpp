@@ -32,6 +32,7 @@ int outputs[14] = {};
 int highWrites = 0;
 int SimDigitalRead(int pin) { return inputs[pin]; }
 void digitalWrite(int pin, int state) { outputs[pin] = state; if (state) ++highWrites; }
+void WriteLoggedCoil(int pin, bool on) { digitalWrite(pin, on); }
 void DisableGameplayCoilsForService() {
   for (int pin = leftFlipperBat; pin <= shooterlaneCoil; ++pin) digitalWrite(pin, LOW);
 }

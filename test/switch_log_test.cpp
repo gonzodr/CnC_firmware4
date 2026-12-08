@@ -14,6 +14,9 @@ unsigned long clockMs = 1000;
 unsigned long millis() { return clockMs; }
 uint8_t pgm_read_byte(const uint8_t* value) { return *value; }
 int inputs[80];
+int intmon = 1;
+int lastPlayfieldEdge = -1;
+void ObserveBallSearchSwitch(uint8_t pin, unsigned long) { lastPlayfieldEdge = pin; }
 int SimDigitalRead(uint8_t pin) { return inputs[pin]; }
 struct SerialStub {
   std::ostringstream out;
@@ -64,5 +67,15 @@ int main() {
   Serial.out.str("");
   ServiceSwitchLog();
   assert(Serial.out.str().empty()); // Restart captures a fresh baseline.
+  StopSwitchLog();
+  Serial.out.str("");
+  intmon = 0;
+  clockMs += 5;
+  ServiceSwitchLog();
+  inputs[34] = LOW;
+  clockMs += 5;
+  ServiceSwitchLog();
+  assert(lastPlayfieldEdge == 34);
+  assert(Serial.out.str().empty()); // The search scanner doesn't turn logging on.
   std::cout << "Switch logger: baseline, pin IDs, transitions, rate limit, idle, stop/restart PASS\n";
 }

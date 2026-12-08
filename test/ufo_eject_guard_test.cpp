@@ -59,6 +59,22 @@ int main() {
   guard.reset();
   assert(!guard.blocks(0, 120, 1001)); // Service abort clears stale state.
 
+  guard.begin(1000);
+  guard.blocks(0, 120, 2800);
+  assert(!guard.stillOccupied(2999, 150));
+  assert(guard.stillOccupied(3000, 150));
+  guard.missSample();
+  assert(!guard.stillOccupied(3200, 150));
+  guard.blocks(0, 120, 3200);
+  assert(!guard.stillOccupied(3349, 150));
+  assert(guard.stillOccupied(3350, 150));
+  guard.blocks(130, 120, 3350); // Hysteresis band is neither clear nor occupied.
+  assert(!guard.stillOccupied(3500, 150));
+  guard.blocks(500, 120, 3500);
+  guard.blocks(500, 120, 3650);
+  guard.blocks(0, 120, 3670);
+  assert(!guard.stillOccupied(4000, 150)); // A cleared VUK cannot retry an old ball.
+
   // Reproduce the old bug, using the AVR's exact 32-bit unsigned width.
   const uint32_t cachedNow = 1000;
   const uint32_t laterTimer = 1001;

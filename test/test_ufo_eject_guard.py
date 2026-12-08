@@ -35,12 +35,12 @@ class UfoEjectGuardTests(unittest.TestCase):
         start = re.search(r"void StartUfoCoilPulse\(\) \{(.*?)\n\}", MAIN, re.S).group(1)
         update = re.search(r"void UpdateUfoCoilPulse\(\) \{(.*?)\n\}", MAIN, re.S).group(1)
         self.assertIn("ufoEjectGuard.begin(ufoCoilPulseStartedAt);", start)
-        self.assertLess(update.index("digitalWrite(ufoCoil, LOW);"),
+        self.assertLess(update.index("WriteLoggedCoil(ufoCoil, LOW);"),
                         update.index("ufoEjectGuard.begin(millis());"))
         self.assertIn("UFO_COIL_PULSE_MS = 50UL", MAIN)
 
     def test_minigame_uses_same_guarded_pulse_with_one_explicit_retry(self):
-        self.assertNotIn("digitalWrite(ufoCoil, HIGH);", MODE)
+        self.assertNotIn("WriteLoggedCoil(ufoCoil, HIGH);", MODE)
         self.assertEqual(MODE.count("StartUfoCoilPulse();"), 2)
         self.assertIn("if (!munchiesEjectRetryStarted", MODE)
         self.assertIn("munchiesEjectRetryStarted = true;", MODE)

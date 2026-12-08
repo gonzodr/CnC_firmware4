@@ -38,6 +38,7 @@
 #include "wavTrigger.h"       // Repo-local, fix Serial1 backend (TX1=18, RX1=19)
 #include "effect_data.h"      // fenyeffekt-adat-tablak (kulon fajlban)
 #include "ufo_eject_guard.h"  // kidobas utani szenzor-retesz
+#include "ball_search.h"
 
 //////////////////////////////////////////////////////////////////////
 // !!! PROBAPADI SZIMULATOR MOD (f_sim_mode.ino) !!!
@@ -817,6 +818,7 @@ boolean ufoCoilPulseActive = LOW;
 unsigned long ufoCoilPulseStartedAt = 0;
 const unsigned long UFO_COIL_PULSE_MS = 50UL;
 UfoEjectGuard ufoEjectGuard;
+VukRecoveryState vukRecovery = VUK_RECOVERY_IDLE;
 // Integers
 int ufoanalog = 0;
 int ufoMinus = 0; // pontlopasnal (lottery 8): a kirabolt jatekos sorszama
@@ -1200,6 +1202,7 @@ void setup() {
 }
 
 void loop() {
+  ServiceBallSearchPulse();
   EnforceFlipperState(); // UI/summary must drop held flippers before any slow I/O.
   CoilGuardReport(); // jelzi a sorosra, ha a tekercsvedelem kozbelepett
   RamWatchReport(); // csak uj SRAM-melypontnal szolal meg (l_ram_watch.ino)
@@ -1213,6 +1216,7 @@ void loop() {
   ServiceWeedMeter(); // Legfeljebb 25 ms-os I2C probalkozas a jateklogika elott.
 
   if (intmon != 0) { // 1 = attract, 2 = hiscore/nevbevitel, 3 = player select
+    StopBallSearch(F("PLAY_ENDED"), true);
     intmMode();
     if (intmon != 0) {
       // Az attract/UI modokban nem futhat a shooter auto-kick es mas
@@ -1241,7 +1245,7 @@ void loop() {
       // golyojatek; ugyanaz a MunchiesUpdate kezeli a cabinet inputot.
       if (MunchiesOwnsGameLoop()) MunchiesUpdate();
       DisableGameplayCoilsForService();
-      digitalWrite(ufoCoil, LOW);
+      WriteLoggedCoil(ufoCoil, LOW);
     }
     else if (MunchiesOwnsGameLoop()) {
       // A golyo a VUK-ban parkol: a fizikai jateklogika es a flippertekercsek
@@ -1312,6 +1316,7 @@ void loop() {
     // alljon meg a baked animacio ~masodpercei alatt.
     FillLEDsFromPaletteColors(startIndex, (effect == LOW) ? runLightStartLed : 68);
   }
+  TickBallSearch();
   EnforceFlipperState(); // Also cover a mode change during this gameplay pass.
   RunMunchiesLights(); // minijatek alatt a legutolso jatekfeny-reteg
   RunLightTest(); // szerviz-menu light test: ha aktiv, feluliria a leds[]-et (loopolva, csak vizualis)
@@ -1355,7 +1360,7 @@ void ResetTrustedTroughForNewGame() {
   troughHasFed = LOW;
   troughLaneArrivalSeen = LOW;
   shooterSampled = LOW;
-  digitalWrite(ballTroughCoil, LOW);
+  WriteLoggedCoil(ballTroughCoil, LOW);
   shoot = LOW;
   if (!troughSafetyFaultLatched) ClearTroughFault();
   ResetTroughSensorFilters();
@@ -1598,7 +1603,7 @@ void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
 void UpdateBallTrough() {
   const unsigned long now = millis();
   if (troughDelivery == TROUGH_PULSE && now - troughFeedStartedAt >= TROUGH_PULSE_MS) {
-    digitalWrite(ballTroughCoil, LOW);
+    WriteLoggedCoil(ballTroughCoil, LOW);
     troughDelivery = TROUGH_IN_TRANSIT;
     firstplay = LOW;
   }
@@ -1821,7 +1826,7 @@ boolean BeginTroughFeedFor(uint8_t reason) {
   troughDelivery = TROUGH_PULSE;
   shoottimer2 = now;
   shoot = HIGH;
-  digitalWrite(ballTroughCoil, HIGH);
+  WriteLoggedCoil(ballTroughCoil, HIGH);
   return true;
 }
 
@@ -2074,9 +2079,9 @@ void Ballhandler() {
 
 
   if (kick == 1) {
-    digitalWrite(shooterlaneCoil, HIGH);
+    WriteLoggedCoil(shooterlaneCoil, HIGH);
     if (millis() - kicktimer >= 50UL) {
-      digitalWrite(shooterlaneCoil, LOW);
+      WriteLoggedCoil(shooterlaneCoil, LOW);
 
       // A tema es a Shooter (ID3) csak az aktualis golyo ELSO kilovesenek
       // visszajelzese. A flaget itt elfogyasztjuk, igy egy visszagurulas
@@ -2453,14 +2458,15 @@ boolean PollServiceCode() {
 }
 
 void DisableGameplayCoilsForService() {
+  StopBallSearch(F("PLAY_ENDED"), true);
   DisableFlippers();
-  digitalWrite(leftSlingshotCoil, LOW);
-  digitalWrite(rightSlingshotCoil, LOW);
-  digitalWrite(pop1Coil, LOW);
-  digitalWrite(pop2Coil, LOW);
-  digitalWrite(pop3Coil, LOW);
-  digitalWrite(ballTroughCoil, LOW);
-  digitalWrite(shooterlaneCoil, LOW);
+  WriteLoggedCoil(leftSlingshotCoil, LOW);
+  WriteLoggedCoil(rightSlingshotCoil, LOW);
+  WriteLoggedCoil(pop1Coil, LOW);
+  WriteLoggedCoil(pop2Coil, LOW);
+  WriteLoggedCoil(pop3Coil, LOW);
+  WriteLoggedCoil(ballTroughCoil, LOW);
+  WriteLoggedCoil(shooterlaneCoil, LOW);
 }
 
 // A jatek kozbeni szervizbelepes GAME OVER, nem szunet. Minden olyan
@@ -2493,6 +2499,7 @@ void ResetAbortedGameplayState() {
   spaceCokeAudioPending = LOW;
   StopUfoCoilPulse();
   ufoEjectGuard.reset();
+  vukRecovery = VUK_RECOVERY_IDLE;
   ufoDetectStartedAt = 0;
   ufosw = LOW;
   ufoshoot = 0;
@@ -2590,12 +2597,12 @@ void ServiceAbortUpdate() {
     serviceAbortShooterPulse = HIGH;
     serviceAbortShooterTried = HIGH;
     serviceAbortShooterAt = now;
-    digitalWrite(shooterlaneCoil, HIGH);
+    WriteLoggedCoil(shooterlaneCoil, HIGH);
     return;
   }
   if (serviceAbortShooterPulse) {
     if (now - serviceAbortShooterAt >= 50UL) {
-      digitalWrite(shooterlaneCoil, LOW);
+      WriteLoggedCoil(shooterlaneCoil, LOW);
       serviceAbortShooterPulse = LOW;
     }
     return;
@@ -2968,6 +2975,7 @@ void intmMode() {
       // Ne induljon elozo attract/jatek stale BIS=5 cache-bol. Az elso
       // adagolas elott ujra kell epulnie egy stabil, sorfolytonos tarmintanak.
       ResetTrustedTroughForNewGame();
+      vukRecovery = VUK_RECOVERY_IDLE;
       ball = 1;
       player = 1;
       summaryWaitActive = LOW;
@@ -3371,21 +3379,22 @@ void StartUfoCoilPulse() {
   ufoCoilPulseActive = HIGH;
   ufoCoilPulseStartedAt = millis();
   ufoEjectGuard.begin(ufoCoilPulseStartedAt);
-  digitalWrite(ufoCoil, HIGH);
+  WriteLoggedCoil(ufoCoil, HIGH);
 }
 
 void UpdateUfoCoilPulse() {
   if (ufoCoilPulseActive == LOW) return;
   if (millis() - ufoCoilPulseStartedAt < UFO_COIL_PULSE_MS) return;
-  digitalWrite(ufoCoil, LOW);
+  WriteLoggedCoil(ufoCoil, LOW);
   ufoCoilPulseActive = LOW;
   // A teljes 2 mp-es piheno a tekercs kikapcsolasatol szamit.
   ufoEjectGuard.begin(millis());
 }
 
 void StopUfoCoilPulse() {
-  digitalWrite(ufoCoil, LOW);
+  WriteLoggedCoil(ufoCoil, LOW);
   ufoCoilPulseActive = LOW;
+  vukRecovery = VUK_RECOVERY_IDLE;
 }
 
 void StartUfoEjectBallSave(unsigned long minimumMs) {
@@ -3401,6 +3410,7 @@ void StartUfoEjectBallSave(unsigned long minimumMs) {
     // Pontosan egy impulzus induljon. A regi UFOO-agak a teljes 0,5 mp-es
     // utokovetes alatt frame-enkent ujra HIGH->LOW-ra rangattak a kimenetet.
     StartUfoCoilPulse();
+    vukRecovery = VUK_WAIT_CLEAR;
   }
 }
 
@@ -4080,10 +4090,10 @@ void Right_Slingshot() {
 
   }
   if (slingr == 1 && millis() - 12 < slingrtimer) {
-    digitalWrite(rightSlingshotCoil, HIGH);
+    WritePlayfieldCoil(rightSlingshotCoil, HIGH);
   }
   else {
-    digitalWrite(rightSlingshotCoil, LOW);
+    WritePlayfieldCoil(rightSlingshotCoil, LOW);
   }
 
   if (SimDigitalRead(rightSlingshotSwitch) == HIGH && millis() - 500 > slingrtimer) {
@@ -4112,10 +4122,10 @@ void Left_Slingshot() {
 
   }
   if (slingl == 1 && millis() - 12 < slingltimer) {
-    digitalWrite(leftSlingshotCoil, HIGH);
+    WritePlayfieldCoil(leftSlingshotCoil, HIGH);
   }
   else {
-    digitalWrite(leftSlingshotCoil, LOW);
+    WritePlayfieldCoil(leftSlingshotCoil, LOW);
   }
   if (SimDigitalRead(leftSlingshotSwitch) == HIGH && millis() - 500 > slingltimer) {
     slingl = 0;
@@ -5042,10 +5052,10 @@ void Pops() {
     }
 
     if (*popLogic[i] == HIGH && millis() - 50 < *popTimer[i]) {
-      digitalWrite(popCoil[i], HIGH);
+      WritePlayfieldCoil(popCoil[i], HIGH);
     }
     else {
-      digitalWrite(popCoil[i], LOW);
+      WritePlayfieldCoil(popCoil[i], LOW);
     }
 
     if (SimDigitalRead(popSwitch[i]) == HIGH && millis() - 100 > *popTimer[i]) {
@@ -5579,9 +5589,30 @@ void UFOO() {
   unsigned long now = millis();
   // Observe clearance during the post-eject animation too. The trough scan
   // already samples A5, so this check does not need another ADC burst.
+  const bool fresh = TroughSampleFresh(now);
+  if (!fresh) ufoEjectGuard.missSample();
   const boolean ejectBlocked = ufoEjectGuard.waiting &&
-      (!TroughSampleFresh(now) ||
-       ufoEjectGuard.blocks(sensorLogRaw[5], analogThreshold[5], now));
+      (!fresh || ufoEjectGuard.blocks(sensorLogRaw[5], analogThreshold[5], now));
+  if (vukRecovery != VUK_RECOVERY_IDLE && ufoEjectGuard.cleared) {
+    if (vukRecovery == VUK_WAIT_RETRY_CLEAR) ReportVukRecovery(F("CLEARED"), false);
+    vukRecovery = VUK_RECOVERY_IDLE;
+  }
+  if (vukRecovery != VUK_RECOVERY_IDLE && fresh &&
+      FlipperGameplayAllowed() && BIP > 0 &&
+      !ufoCoilPulseActive && ufoshoot == 0 && !ufoWheelWaiting &&
+      !MunchiesOwnsGameLoop() && !MunchiesWaitingForUfoClear() &&
+      ufoEjectGuard.stillOccupied(now, UFO_CLEAR_STABLE_MS)) {
+    if (vukRecovery == VUK_WAIT_CLEAR) {
+      if (CoilGuardPulseAllowed(ufoCoil)) {
+        StartUfoCoilPulse();
+        vukRecovery = VUK_WAIT_RETRY_CLEAR;
+        ReportVukRecovery(F("RETRY"), false);
+      }
+    } else {
+      vukRecovery = VUK_RECOVERY_IDLE;
+      ReportVukRecovery(F("NOT_CLEARED"), true);
+    }
+  }
   UpdateSpaceCokeAudioCue();
   if (ufoWheelWaiting) {
     UpdateUfoWheelPresentation();
@@ -6573,13 +6604,13 @@ void Tilt() {
         AutoKick = HIGH;
         AbortMunchiesForService();
         if (MayhemOwnsGameLifecycle()) FinishMayhemStage(LOW);
-        digitalWrite(leftSlingshotCoil, LOW);
-        digitalWrite(rightSlingshotCoil, LOW);
+        WriteLoggedCoil(leftSlingshotCoil, LOW);
+        WriteLoggedCoil(rightSlingshotCoil, LOW);
         StopUfoCoilPulse();
-        digitalWrite(pop1Coil, LOW);
-        digitalWrite(pop2Coil, LOW);
-        digitalWrite(pop3Coil, LOW);
-        digitalWrite(shooterlaneCoil, LOW);
+        WriteLoggedCoil(pop1Coil, LOW);
+        WriteLoggedCoil(pop2Coil, LOW);
+        WriteLoggedCoil(pop3Coil, LOW);
+        WriteLoggedCoil(shooterlaneCoil, LOW);
         // The regular loop collects without blocking serial, switches or service.
         // A warning/allapot reset a kovetkezo golyo inittable() rutinjaban
         // tortenik. Addig maradjon reteszelve, nehogy ujra lefusson.

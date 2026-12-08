@@ -26,7 +26,7 @@ class MunchiesChallengeTests(unittest.TestCase):
         standalone = MODE.split(
             "if (munchiesStartContext == MUNCHIES_STANDALONE_CHALLENGE", 1
         )[1].split("unsigned long now", 1)[0]
-        self.assertIn("digitalWrite(ufoCoil, LOW);", standalone)
+        self.assertIn("WriteLoggedCoil(ufoCoil, LOW);", standalone)
         self.assertIn("StandaloneMunchiesRunFinished();", standalone)
 
     def test_each_player_starts_immediately_then_reports_result_and_winner(self):
