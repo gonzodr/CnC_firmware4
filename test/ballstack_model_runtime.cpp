@@ -13,18 +13,18 @@
 #define F(x) x
 using boolean = bool;
 constexpr bool LOW=false, HIGH=true;
-unsigned long clockNow=10000, blinkPrev=0;
+unsigned long clockNow=10000;
 unsigned long millis() { return clockNow; }
 int BIS=0, multiball=0;
-bool BallReadState=false, ballsaversw=false;
+bool ballsaversw=false;
 int adc[5]={0,0,0,0,0}, sensorLogRaw[6];
-int ball1,ball2,ball3,ball4,ball5;
-int ballPresent1,ballPresent2,ballPresent3,ballPresent4,ballPresent5;
 uint8_t sensorLogRawBIS=0, lastTroughFeedReason=0;
 uint16_t troughFeedSeq=0;
 boolean shoot=LOW, ufoWheelWaiting=LOW, serviceAbortActive=LOW;
 int kick=0, ufoshoot=0;
-unsigned long shoottimer=0, shoottimer2=0, ufoDetectStartedAt=0, serviceAbortFullSince=0;
+unsigned long shoottimer2=0, ufoDetectStartedAt=0, serviceAbortFullSince=0;
+bool serviceAbortUfoTried=false, serviceAbortShooterTried=false, serviceAbortShooterPulse=false;
+unsigned long serviceAbortShooterAt=0;
 uint16_t analogThreshold[6]={30,30,30,30,30,100};
 constexpr int PIN_A0=0,PIN_A1=1,PIN_A2=2,PIN_A3=3,PIN_A4=4,PIN_A5=5,PIN_A12=12;
 constexpr int shooterLaneSwitch=13,ballShooterButton=14,ballTroughCoil=15,shooterlaneCoil=16;
@@ -45,12 +45,12 @@ constexpr unsigned long NORMAL_BALL_SAVE_MS_STANDARD=10000,NORMAL_BALL_SAVE_MS_C
 constexpr unsigned long NORMAL_BALL_SAVE_MS_QUICK=15000,SHOOTER_LANE_REKICK_MS=1000,TILT_SETTLE_MS=750;
 constexpr int TILT_WARNINGS_ALLOWED=2,UPDATES_PER_SECOND=100;
 int BIP=1,ball=1,player=1,numofplayers=1,extraball=0,runningGameMode=0,intmon=0;
-bool firstplay=false,startmus=false,sidelaneBallsaverSw=false,maxBallSw=false;
+bool firstplay=false,startmus=false,maxBallSw=false;
 bool AutoKick=false,shooterLaneWasClosed=false,hurryUp=false,initlight=false,Inittable=false,ballTilted=false;
 bool tiltContactLatched=false;
 unsigned long tiltOpenSince=0,shooterLaneClosedAt=0,kicktimer=0,maxBallSwTimer=0;
 unsigned long ballsavetimer=0,ballsavetime=10000,highLoopArmT=0;
-int shootfail=0,bonusx=0,bonus=0,multiloopsw=0,BrdgLowActive=0,BrdgHighActive=0,tiltWarnings=0;
+int bonusx=0,bonus=0,multiloopsw=0,BrdgLowActive=0,BrdgHighActive=0,tiltWarnings=0;
 uint8_t jointStack[5]={},beerCredits[5]={};
 unsigned long score[5]={};
 namespace Scoring { const int JOINT_POINTS[3]={},JOINT_BONUS[3]={}; }
@@ -74,7 +74,7 @@ void RunLightEffect(){}
 void AbortMunchiesForService(){munchies=false;}
 void FinishMayhemStage(boolean){BIP=0;ballsaversw=false;}
 void MayhemUpdate(){}
-void Blinktimer(){ if(clockNow-blinkPrev>=1000){blinkPrev=clockNow;BallReadState=!BallReadState;} }
+void Blinktimer(){}
 
 // Bins are physical facts; unlike BIS, a command does not move a ball.
 enum Bin { R,D,L,P,H,C };
@@ -82,12 +82,14 @@ struct Event { unsigned long at; int from,to; };
 int physical[6]={5,0,0,0,0,0};
 std::vector<Event> events;
 bool outputs[25]={},manual=true,tiltSwitch=false;
-int feedCommands=0,launchCommands=0,nextMessages=0,endMessages=0;
+int feedCommands=0,launchCommands=0,nextMessages=0,endMessages=0,serviceDrainedMessages=0;
 int feedDelay=20,laneDelay=170,launchDelay=70,returnDelay=200,weakLaunches=0;
 bool plantEnabled=true,noisy=false,edgeBounce=false;
 uint32_t randomState=1;
 unsigned long transitionAt=0,laneTransitionAt=0,tiltBudget=0;
 bool sampledLane=false;
+bool returnObscuredDeparture=false, seededOccupiedRoute=false;
+unsigned long physicalDepartureAt=0, issuedPulseAt=0, lastPhysicalReturnAt=0;
 std::vector<std::string> errors;
 std::string trace;
 std::set<std::string> seenStates;
@@ -98,7 +100,20 @@ void fail(const std::string& reason){if(std::find(errors.begin(),errors.end(),re
 void log(const std::string& line){if(trace.size()<10000)trace+=std::to_string(clockNow)+" "+line+"; ";}
 void move(int a,int b){
  if(!physical[a]){fail("plant_invalid_move");return;}
- physical[a]--;physical[b]++;transitionAt=clockNow;
+ if(a==R && b==D){
+  physicalDepartureAt=clockNow;
+  if(lastPhysicalReturnAt && lastPhysicalReturnAt-issuedPulseAt<=clockNow-issuedPulseAt)
+   returnObscuredDeparture=true;
+ }
+ if(a==C && b==R){
+  lastPhysicalReturnAt=clockNow;
+  // The trace can lose the short source witness between scan phase,
+  // ADC disturbances and rolling back in before observation.
+  if(physicalDepartureAt && clockNow-physicalDepartureAt<=210)
+   returnObscuredDeparture=true;
+ }
+ physical[a]--;physical[b]++;
+ if(a==R||b==R)transitionAt=clockNow;
  if(a==L||b==L)laneTransitionAt=clockNow;
  if(a==H)ufoshoot=0; // The simulated UFO owner completes its release.
  int sum=0;for(int n:physical)sum+=n;
@@ -126,17 +141,24 @@ void updatePlant(){
  }
 }
 int AnalogSensorReadStable(int pin){return pin==PIN_A5?(physical[H]?2:400):adc[pin];}
-int SimDigitalRead(int pin){
+bool SimDigitalRead(int pin){
  if(pin==ballShooterButton)return manual?LOW:HIGH;
  if(pin==PIN_A12)return tiltSwitch?LOW:HIGH;
  return sampledLane?LOW:HIGH;
 }
 extern boolean summaryWaitActive;
+extern boolean troughSafetyFaultLatched;
 void digitalWrite(int pin,int value){
  if(pin<0||pin>=25)return;
  bool rising=value&&!outputs[pin];outputs[pin]=value;
  if(!rising||!plantEnabled)return;
  if(pin==ballTroughCoil){
+  if(troughSafetyFaultLatched)fail("feed_during_uncertainty");
+  issuedPulseAt=clockNow;
+  physicalDepartureAt=0;seededOccupiedRoute=false;
+  // A return immediately before the command can also be masked by
+  // the last ADC scan if the ball is still crossing the optos.
+  returnObscuredDeparture=lastPhysicalReturnAt && clockNow-lastPhysicalReturnAt<=60;
   feedCommands++; log("feed reason="+std::to_string(lastTroughFeedReason));
   bool pending=false;for(const Event&e:events)if(e.from==R)pending=true;
   if(physical[L]||physical[D]||pending)fail("feed_into_occupied_route");
@@ -155,7 +177,10 @@ void digitalWrite(int pin,int value){
 // A forward declaration is sufficient for the plant permission check above.
 struct SerialStub {
  void print(const char* x){if(!std::strcmp(x,"Next,"))nextMessages++;}
- void println(const char* x){if(!std::strcmp(x,"End"))endMessages++;}
+ void println(const char* x){
+  if(!std::strcmp(x,"End"))endMessages++;
+  if(!std::strcmp(x,"SERVICE_DRAINED"))serviceDrainedMessages++;
+ }
  template<class T> void print(T){} template<class T> void println(T){}
  void flush(){}
 } Serial;
@@ -168,40 +193,52 @@ void delay(unsigned long ms){
 
 int executed=0,failed=0;
 void reset(int stored,int play=0,int held=0,int lane=0){
- clockNow=10000;blinkPrev=0;randomState=1;
+ clockNow=10000;randomState=1;
  physical[R]=stored;physical[D]=0;physical[L]=lane;physical[P]=play;physical[H]=held;
  physical[C]=5-stored-play-held-lane;
  events.clear();errors.clear();trace.clear();std::fill(outputs,outputs+25,false);
  ufoCoilPulseActive=false;ufoCoilPulseStartedAt=0;ufoEjectGuard.reset();
  plantEnabled=false;noisy=edgeBounce=false;manual=true;tiltSwitch=false;tiltBudget=0;
  feedDelay=20;laneDelay=170;launchDelay=70;returnDelay=200;weakLaunches=0;
- feedCommands=launchCommands=nextMessages=endMessages=0;
- firstplay=startmus=sidelaneBallsaverSw=maxBallSw=AutoKick=shooterLaneWasClosed=false;
+ feedCommands=launchCommands=nextMessages=endMessages=serviceDrainedMessages=0;
+ physicalDepartureAt=issuedPulseAt=lastPhysicalReturnAt=0;
+ returnObscuredDeparture=seededOccupiedRoute=false;
+ firstplay=startmus=maxBallSw=AutoKick=shooterLaneWasClosed=false;
  shoot=0;kick=0;ufoshoot=held?1:0;ufoWheelWaiting=false;ufoDetectStartedAt=0;
- serviceAbortActive=false;serviceAbortFullSince=0;troughSafetyFaultLatched=false;
+ serviceAbortActive=serviceAbortUfoTried=serviceAbortShooterTried=serviceAbortShooterPulse=false;
+ serviceAbortFullSince=serviceAbortShooterAt=0;troughSafetyFaultLatched=false;
  summaryWaitActive=false;summaryWaitStartedAt=0;summarySession=0;nextBallIsExtra=false;
  ballsaversw=false;ballsavetimer=0;ballsavetime=10000;
- shoottimer=shoottimer2=kicktimer=shooterLaneClosedAt=maxBallSwTimer=0;
+ shoottimer2=kicktimer=shooterLaneClosedAt=maxBallSwTimer=0;
  ball=player=numofplayers=1;intmon=extraball=runningGameMode=multiball=0;BIP=1;
- ballTilted=tiltContactLatched=false;tiltOpenSince=0;tiltWarnings=0;shootfail=0;
+ ballTilted=tiltContactLatched=false;tiltOpenSince=0;tiltWarnings=0;
  munchies=mayhem=false;transitionAt=laneTransitionAt=0;troughFeedSeq=0;lastTroughFeedReason=0;
  ResetTrustedTroughForNewGame();
- BIS=stored;trustedTroughInitialized=HIGH;troughArrivalArmed=HIGH;ballDrainArmed=HIGH;
- for(int i=0;i<160;i++){updatePlant();MIV(HIGH);clockNow+=10;}
+ BIS=stored;trustedTroughInitialized=HIGH;ballDrainArmed=HIGH;
+ for(int i=0;i<160;i++){updatePlant();UpdateBallTrough();clockNow+=10;}
  plantEnabled=true;
 }
 void save(unsigned long duration){StartBallSave(duration);}
 void frame(int dt=10){
  updatePlant();
+ UpdateBallTrough();
  int beforeNext=nextMessages+endMessages;
- if(intmon==0){
+ if(serviceAbortActive)ServiceAbortUpdate();
+ else if(intmon==0){
   if(ballTilted)UpdateTiltCollection();
   else if(!munchies){Multiball();Ballhandler();Ballsave();}
  }
  if(nextMessages+endMessages>beforeNext){
   if(physical[R]!=5||physical[D]||physical[L]||physical[P]||physical[H]||physical[C])fail("premature_ball_end");
  }
- if(troughSafetyFaultLatched)fail("fault_with_healthy_sensors");
+ if(troughSafetyFaultLatched && !(troughFaultCode==4 &&
+      (returnObscuredDeparture || seededOccupiedRoute))) {
+  if(std::find(errors.begin(),errors.end(),"fault_with_healthy_sensors")==errors.end())
+   log("fault="+std::to_string(troughFaultCode)+" stock="+std::to_string(BIS)+
+       " measured="+std::to_string(troughObservedCount)+" witness="+
+       std::to_string(troughDepartureSeen)+" lane="+std::to_string(troughLaneArrivalSeen));
+  fail("fault_with_healthy_sensors");
+ }
  if(BIS<0||BIS>5)fail("inventory_out_of_range");
  clockNow+=dt;
 }
@@ -222,7 +259,7 @@ void fixedCases(){
 
  reset(4,1);drain(1);runFor(2200);
  require(nextMessages==1&&summaryWaitActive&&ball==2,"normal_end_missing");
- runFor(3000);require(feedCommands==0,"feed_before_summary_ack");result("summary_wait");
+ runFor(3000);require(feedCommands==0&&nextMessages==1,"feed_or_duplicate_before_summary_ack");result("summary_wait");
  summaryWaitActive=false;runFor(3500);
  require(feedCommands==1&&physical[P]==1,"next_ball_not_launched");result("summary_release");
 
@@ -287,17 +324,19 @@ void fixedCases(){
 
  // DAVE event is generated when the ball physically enters its outlane.
  reset(4,1);AutoKick=true;save(20000);returnDelay=1600;
- move(P,C);later(C,R,returnDelay);sidelaneBallsaverSw=true;runFor(6000);
+ move(P,C);later(C,R,returnDelay);QueueDaveSave(clockNow);runFor(900);
+ require(feedCommands==1&&physical[C]==1,"dave_did_not_feed_on_credit");
+ runFor(5100);
  require(feedCommands==1&&physical[P]==1,"dave_not_exactly_one_replacement");result("dave_early_return");
 
  reset(4,1);AutoKick=true;manual=false;save(500);
- move(P,C);later(C,R,3000);sidelaneBallsaverSw=true;runFor(7000);
+ move(P,C);later(C,R,3000);QueueDaveSave(clockNow);runFor(7000);
  require(feedCommands==1&&physical[P]==1&&pendingBallSaves==0&&expectedSidelaneReturns==0,
          "late_dave_return_double_counted");result("dave_return_after_expiry");
 
  reset(2,3);BIP=3;multiball=2;AutoKick=true;manual=false;save(1500);
- move(P,C);later(C,R,5000);sidelaneBallsaverSw=true;runFor(1000);
- move(P,C);later(C,R,5000);sidelaneBallsaverSw=true;runFor(8000);
+ move(P,C);later(C,R,5000);QueueDaveSave(clockNow);runFor(1000);
+ move(P,C);later(C,R,5000);QueueDaveSave(clockNow);runFor(8000);
  require(feedCommands==2&&physical[P]==3&&pendingBallSaves==0&&expectedSidelaneReturns==0,
          "two_dave_saves_lost_or_duplicated");result("two_dave_saves_across_expiry");
 
@@ -306,8 +345,57 @@ void fixedCases(){
  require(feedCommands==2&&physical[P]==3&&pendingBallSaves==0,
          "queued_generic_saves_lost_at_expiry");result("generic_saves_wait_for_lane_across_expiry");
 
+ // A rolling ball visits multiple optos, including two equally populated
+ // masks and a briefly plausible prefix. Credit is created only at rest.
+ reset(3,1);BIP=2;save(10000);manual=false;
+ move(P,C);
+ for (const uint8_t mask : {0x17,0x0B,0x0F,0x17}) {
+  for (int step=0;step<40;step++) {
+   for (int i=0;i<5;i++) adc[i]=(mask&(1U<<i))?2:260;
+   UpdateBallTrough();Ballhandler();clockNow+=10;
+   require(BIS==3&&!TroughTrustedPhysicalMatch()&&feedCommands==0,"rolling_optos_published_stock");
+  }
+ }
+ move(C,R);runFor(490);
+ require(BIS==3,"rolling_optos_inherited_window");
+ runFor(410);
+ require(BIS==4&&feedCommands==1,"rolling_ball_not_credited_once");
+ result("rolling_ball_across_optos");
+
+ // An older ball returns during the new delivery. Acknowledge one release
+ // and one return even though the settled inventory is unchanged.
+ reset(3,2);BIP=3;AutoKick=true;save(10000);laneDelay=650;
+ later(P,C,110);later(C,R,230);
+ runFor(100);
+ require(BIS==3&&troughDelivery==TROUGH_IN_TRANSIT&&feedCommands==1,"pulse_fabricated_departure");
+ runFor(750);
+ require(BIS==3&&troughDelivery==TROUGH_IDLE&&pendingBallSaves==1&&feedCommands==1,
+         "zero_net_return_not_reconciled_once");
+ runFor(5800);
+ require(physical[P]==3&&feedCommands==2&&pendingBallSaves==0,"overlap_replacement_missing_or_duplicated");
+ result("zero_net_overlap");
+
+ // The source is observable but SW13 never closes. Finishing the
+ // pulse and seeing a settled drop cannot authorize that transaction.
+ reset(4,1);BIP=2;AutoKick=true;save(10000);laneDelay=4200;
+ runFor(3400);
+ const auto fault=std::find(errors.begin(),errors.end(),"fault_with_healthy_sensors");
+ if(fault!=errors.end())errors.erase(fault); // This case deliberately jams the route.
+ require(BIS==4&&troughFaultCode==4&&troughDelivery==TROUGH_UNCERTAIN&&feedCommands==1,
+         "source_without_lane_confirmed_delivery");
+ result("missing_lane_witness_keeps_reservation");
+
+ // Legacy lane/ADC alone cannot distinguish this trace from a rollback
+ // and a jammed feed. Keep the reservation and suppress further pulses.
+ reset(3,2);BIP=3;AutoKick=true;save(15000);feedDelay=70;
+ later(P,C,10);later(C,R,70);
+ runFor(4200);
+ require(troughFaultCode==4&&troughDelivery==TROUGH_UNCERTAIN&&BIS==3&&feedCommands==1,
+         "ambiguous_net_zero_was_released");
+ result("ambiguous_zero_net_stops");
+
  // A feed and an old return can hide the lower-count observation entirely.
- reset(4,0);AutoKick=true;save(20000);sidelaneBallsaverSw=true;returnDelay=40;later(C,R,returnDelay);
+ reset(4,0);AutoKick=true;save(20000);QueueDaveSave(clockNow);returnDelay=40;later(C,R,returnDelay);
  runFor(6000);require(feedCommands==1&&physical[P]==1,"overlap_missed_baseline_stalled");result("overlap_hidden_departure");
 
  reset(1,4);BIP=5;multiball=5;AutoKick=true;save(20000);
@@ -316,8 +404,8 @@ void fixedCases(){
 
  // Explicitly separate proposed entitlement semantics from unconditional safety.
  reset(3,1,0,1);BIP=2;AutoKick=true;manual=false;save(400);
- move(P,C);later(C,R,900);sidelaneBallsaverSw=true;
- runFor(250);require(pendingBallSaves==1,"blocked_dave_request_consumed");result("policy_dave_pending",true);
+ move(P,C);later(C,R,900);QueueDaveSave(clockNow);
+ runFor(250);require(pendingDaveSaves==1,"blocked_dave_request_consumed");result("policy_dave_pending",true);
  runFor(500);manual=true;runFor(5000);
  require(feedCommands==1&&physical[P]==2,"accepted_save_lost_at_deadline");result("policy_dave_deadline",true);
 
@@ -329,7 +417,8 @@ void fixedCases(){
   int observedFeeds=0;
   for(int i=0;i<350;i++){
    unsigned long before=clockNow;frame(10);
-   if(feedCommands>observedFeeds&&before>=deadline)fail("feed_after_expired_protection");
+   if(feedCommands>observedFeeds && before>=deadline && returnAt+500>=1000)
+    fail("feed_without_earned_protection");
    observedFeeds=feedCommands;
   }
   if(!errors.empty()){log("return_delay="+std::to_string(returnAt));break;}
@@ -344,7 +433,7 @@ void fixedCases(){
 
  reset(2,3);BIP=3;multiball=2;drain(3);
  for(int i=0;i<150;i++){
-  updatePlant();MIV(HIGH);
+  updatePlant();UpdateBallTrough();
   if(troughObservedConfirmed&&!BallDrainTemporarilyBlocked()&&BIS!=troughObservedCount)fail("non_atomic_confirmed_inventory");
   clockNow+=10;
  }
@@ -357,12 +446,12 @@ void fixedCases(){
 
  // AVR unsigned long is 32 bit. Test the actual pulse arithmetic at rollover.
  if(sizeof(unsigned long)==4){
-  reset(5);clockNow=0xFFFFF800UL;for(int i=0;i<160;i++){updatePlant();MIV(HIGH);clockNow+=10;}
+  reset(5);clockNow=0xFFFFF800UL;shooterSampled=false;for(int i=0;i<160;i++){updatePlant();UpdateBallTrough();clockNow+=10;}
   firstplay=true;runFor(5000);
   require(physical[P]==1&&feedCommands==1,"clock_rollover_stalled");result("millis_rollover");
 
   reset(4,0,0,1);clockNow=0xFFFFFFEBUL;shoottimer2=clockNow-600;
-  shoot=true;shoottimer=clockNow-2000;
+  shoot=true;
   runFor(2200,100);
   require(kick==0&&shoot==0,"kick_state_stuck_across_rollover_gap");result("millis_rollover_kick_gap");
  }
@@ -383,10 +472,44 @@ void fixedCases(){
  reset(4,1);mayhem=true;manual=false;tiltWarnings=3;Tilt();drain(1);runFor(2500);
  require(!ballTilted&&physical[R]==5&&!feedCommands,"mayhem_tilt_kept_collection_ownership");
  result("tilt_mayhem_collection_release");
+ // Enter service while a ball is still on its way from the trough.
+ // Its later lane arrival must be collected without a second feed.
+ reset(5);firstplay=true;laneDelay=925;
+ runFor(90);intmon=4;serviceAbortActive=true;
+ require(troughDelivery==TROUGH_IN_TRANSIT&&feedCommands==1,"service_fixture_delivery_missing");
+ weakLaunches=1;runFor(2500);
+ require(launchCommands==2&&physical[P]==1&&feedCommands==1,"service_missed_late_lane_or_retry");
+ drain(1);runFor(2400);
+ require(serviceDrainedMessages==1&&troughDelivery==TROUGH_IDLE&&BIS==5&&
+         !serviceAbortActive,"service_late_delivery_did_not_collect");
+ result("service_collects_in_flight_ball");
+
+}
+
+bool verifyCollectionAfterUncertain(){
+ if(troughDelivery!=TROUGH_UNCERTAIN || troughFaultCode!=4 ||
+    (!returnObscuredDeparture && !seededOccupiedRoute))return false;
+ const int feeds=feedCommands;
+ const int rounds=nextMessages+endMessages;
+ // Stop issuing balls, let any chute/route finish, then collect the rack.
+ for(int i=0;i<8;i++){
+  if(physical[P])drain(physical[P]);
+  runFor(1000);
+  if(physical[R]==5)break;
+ }
+ runFor(1100);
+ require(physical[R]==5 && feedCommands==feeds && nextMessages+endMessages==rounds,
+         "uncertainty_did_not_hold_until_service");
+ serviceAbortActive=true;
+ serviceAbortFullSince=clockNow-600;
+ require(RecoverTroughAfterService() && !troughSafetyFaultLatched &&
+         troughDelivery==TROUGH_IDLE && BIS==5,"uncertain_collection_did_not_recover");
+ serviceAbortActive=false;
+ return true;
 }
 
 void randomized(int seeds,bool held){
- int bad=0;std::string firstFailure;unsigned long simulatedMs=0;
+ int bad=0,ambiguous=0;std::string firstFailure;unsigned long simulatedMs=0;
  std::vector<std::pair<std::string,int>> histogram;
  for(int seed=1;seed<=seeds;seed++){
   reset(4,1);randomState=seed;noisy=true;edgeBounce=true;
@@ -400,14 +523,15 @@ void randomized(int seeds,bool held){
    returnDelay=40+rng()%700;drain(n,rng()%100);runFor(3000,5+rng()%26);
   }
   // End protection deliberately; drain all existing and in-flight balls fairly.
-  ballsaversw=false;sidelaneBallsaverSw=false;ballsavetimer=0;
+  ballsaversw=false;ballsavetimer=0;
   // Up to five already-earned replacements remain owed at expiry. Allow their
   // serialized delivery (roughly 3 s each) plus return/confirmation time.
   for(int round=0;round<20;round++){
    if(physical[P])drain(physical[P]);
    runFor(1000,5+rng()%26);if(nextMessages)break;
   }
-  require(nextMessages==1,"random_round_stalled_or_duplicate");
+  if(verifyCollectionAfterUncertain()) ambiguous++;
+  else require(nextMessages==1,"random_round_stalled_or_duplicate");
   if(!errors.empty()){
    bad++;for(const auto&e:errors){auto it=std::find_if(histogram.begin(),histogram.end(),[&](const std::pair<std::string,int>&p){return p.first==e;});if(it==histogram.end())histogram.push_back({e,1});else it->second++;}
    if(firstFailure.empty()){firstFailure="seed="+std::to_string(seed)+" "+errors[0];std::printf("RANDOM_TRACE held=%d %s %s\n",held,firstFailure.c_str(),trace.c_str());}
@@ -415,7 +539,7 @@ void randomized(int seeds,bool held){
   simulatedMs+=clockNow-10000;
  }
  errors.clear();if(bad)fail(firstFailure);
- std::printf("RANDOM held=%d seeds=%d failed=%d simulated_ms=%lu\n",held,seeds,bad,simulatedMs);
+ std::printf("RANDOM held=%d seeds=%d failed=%d uncertain=%d simulated_ms=%lu\n",held,seeds,bad,ambiguous,simulatedMs);
  for(const auto&p:histogram)std::printf("RANDOM_FAILURE held=%d %s %d\n",held,p.first.c_str(),p.second);
  result(held?"randomized_held_button":"randomized_healthy_jitter");
 }
@@ -424,7 +548,7 @@ void randomized(int seeds,bool held){
 // every timer and GUI state. Each seed has an already established rack count.
 // Cross with normal/save/collection policy and two scheduler/delivery profiles.
 void physicalMatrix(){
- int distributions=0,cells=0,bad=0;std::string firstFailure;
+ int distributions=0,cells=0,bad=0,ambiguous=0;std::string firstFailure;
  for(int r=0;r<=5;r++)for(int d=0;d<=1;d++)for(int l=0;l<=1;l++)
  for(int p=0;p<=5;p++)for(int h=0;h<=1;h++){
   int c=5-r-d-l-p-h;if(c<0)continue;distributions++;
@@ -435,20 +559,23 @@ void physicalMatrix(){
    BIP=goal;mayhem=goal==0;AutoKick=true;manual=false;
    multiball=goal>1?goal-1:0;noisy=profile==1;randomState=1+cells;
    laneDelay=profile?1900:170;
-   if(d){shoot=true;shoottimer=clockNow-100;
-    troughMeasurementInhibited=true;troughMeasurementInhibitAt=shoottimer;
+   if(d){shoot=true;
+    troughDelivery=TROUGH_IN_TRANSIT;troughHasFed=true;troughFeedStartedAt=clockNow;
+    troughStockBefore=r+1; BIS=r+1; troughDepartureSeen=true;
+    seededOccupiedRoute=l!=0;
     later(D,L,laneDelay);}
    for(int i=0;i<c;i++)later(C,R,100+i*70);
    if(h)later(H,P,1500);
    if(protectedPlay)save(30000);
-   runFor(14000,profile?37:10);
-   ballsaversw=false;ballsavetimer=0;sidelaneBallsaverSw=false;
+   runFor(14000,profile?30:10);
+   ballsaversw=false;ballsavetimer=0;
    for(int i=0;i<12&&!nextMessages;i++){
     if(physical[P])drain(physical[P]);
-    runFor(1000,profile?37:10);
+    runFor(1000,profile?30:10);
     if(goal==0&&physical[R]==5)break;
    }
-   require(goal==0?(physical[R]==5&&!nextMessages):(nextMessages==1),"matrix_collection_stalled");
+   if(verifyCollectionAfterUncertain()) ambiguous++;
+   else require(goal==0?(physical[R]==5&&!nextMessages):(nextMessages==1),"matrix_collection_stalled");
    std::string cellName="matrix_r"+std::to_string(r)+"d"+std::to_string(d)+"l"+std::to_string(l)+"p"+std::to_string(p)+"h"+std::to_string(h)+"g"+std::to_string(goal)+"s"+std::to_string(protectedPlay)+"t"+std::to_string(profile);
    std::printf("CELL {\"name\":\"%s\",\"ok\":%s,\"detail\":\"%s\"}\n",cellName.c_str(),errors.empty()?"true":"false",errors.empty()?"":errors[0].c_str());
    if(!errors.empty()){
@@ -462,7 +589,7 @@ void physicalMatrix(){
   }
  }
  errors.clear();if(bad)fail(firstFailure);
- std::printf("MATRIX distributions=%d cells=%d failed=%d\n",distributions,cells,bad);
+ std::printf("MATRIX distributions=%d cells=%d failed=%d uncertain=%d\n",distributions,cells,bad,ambiguous);
  result("physical_distribution_matrix");
 }
 

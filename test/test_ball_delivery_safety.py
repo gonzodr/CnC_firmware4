@@ -11,69 +11,40 @@ GUARD = (ROOT / "e_coil_guard.ino").read_text(encoding="utf-8")
 
 
 class BallDeliverySafetyTests(unittest.TestCase):
-    def test_trough_feed_uses_virtual_count_and_settle_window(self):
-        self.assertIn("BALL_TROUGH_SETTLE_MS = 2000UL", MAIN)
-        self.assertIn("boolean troughMeasurementInhibited = LOW;", MAIN)
-        begin = re.search(
-            r"boolean BeginTroughFeed\(\) \{(.*?)\n\}", MAIN, re.DOTALL
-        )
-        self.assertIsNotNone(begin)
-        self.assertIn("BIS--;", begin.group(1))
-        self.assertIn("troughMeasurementInhibited = HIGH;", begin.group(1))
-        self.assertRegex(
-            MAIN,
-            r"if \(troughMeasurementInhibited == HIGH\) \{\s*"
-            r"if \(millis\(\) - troughMeasurementInhibitAt < "
-            r"BALL_TROUGH_SETTLE_MS\) \{",
-        )
-        miv = re.search(r"void MIV\(boolean m\) \{(.*?)\n\}", MAIN, re.DOTALL).group(1)
-        settle = miv.split("troughMeasurementInhibited = LOW;", 1)[0]
-        self.assertIn("SampleTroughSensors(sampleNow, HIGH);", settle)
-        self.assertIn("UpdateTrustedTroughFromStableMask(sampleNow);", settle)
-        self.assertIn("bisFiveReads = 0;", settle)
-        self.assertIn("return;", settle)
+    def test_feed_reserves_a_single_transaction_without_changing_stock(self):
+        begin = MAIN.split("boolean BeginTroughFeedFor", 1)[1].split("\n}", 1)[0]
+        self.assertIn("!TroughTrustedPhysicalMatch()", begin)
+        self.assertIn("!ShooterRouteClear(now)", begin)
+        self.assertIn("troughStockBefore = BIS;", begin)
+        self.assertIn("troughDelivery = TROUGH_PULSE;", begin)
+        self.assertIn("digitalWrite(ballTroughCoil, HIGH);", begin)
+        self.assertNotRegex(begin, r"BIS\s*(?:--|[+\-]?=(?!=))")
+        self.assertEqual(MAIN.count("digitalWrite(ballTroughCoil, HIGH);"), 1)
 
-    def test_real_ballhandler_observes_departure_and_confirms_each_launch(self):
-        handler = re.search(r"void Ballhandler\(\) \{(.*?)\n\}", MAIN, re.DOTALL).group(1)
-        before_launch = handler.split("//// Firstball", 1)[0]
-        self.assertNotIn("if(shoot==0)", before_launch)
-        self.assertIn("MIV(LOW);", before_launch)
-        self.assertIn("ObserveTroughShooter(shooterLaneClosed);", handler)
-        self.assertRegex(handler, r"kick = 0;\s*shoot = 0;\s*ConfirmTroughLaunch\(\);")
+    def test_observation_runs_before_game_mode_and_lifecycle_decisions(self):
+        loop = MAIN.split("void loop() {", 1)[1].split("\n}", 1)[0]
+        self.assertLess(loop.index("UpdateBallTrough();"), loop.index("intmMode();"))
+        self.assertLess(loop.index("UpdateBallTrough();"), loop.index("MunchiesOwnsGameLoop()"))
+        self.assertLess(loop.index("UpdateBallTrough();"), loop.index("Multiball();"))
 
-    def test_dave_save_is_queued_before_expiry_and_spent_only_on_feed(self):
-        handler = MAIN.split("void Ballhandler() {", 1)[1].split("\n}", 1)[0]
-        self.assertLess(handler.index("if (sidelaneBallsaverSw == HIGH)"), handler.index("Ballsave();"))
-        self.assertIn("expectedSidelaneReturns++", handler)
-        self.assertIn("if (delayReady && BeginTroughFeedFor(reason))", handler)
-        self.assertIn("if (pendingBallSaves != 0) pendingBallSaves--;", handler)
+    def test_dave_d_and_e_qualify_credit_independently_of_the_scoring_lockout(self):
+        handler = MAIN.split("void Dave_switch() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("ObserveDaveOutlane(dClosed,", handler)
+        self.assertIn("ObserveDaveOutlane(eClosed,", handler)
+        self.assertLess(handler.index("ObserveDaveOutlane(eClosed,"), handler.index("sltimesw == LOW"))
+        self.assertIn("pendingDaveSaves != 0 ? 3", MAIN)
 
-    def test_drain_requires_armed_stable_full_trough(self):
-        self.assertIn("BALL_DRAIN_CONFIRM_MS = 400UL", MAIN)
-        self.assertIn("BALL_DRAIN_ARM_MS = 250UL", MAIN)
-        self.assertRegex(
-            MAIN,
-            r"millis\(\) - bisFiveSince >= BALL_DRAIN_CONFIRM_MS &&\s*"
-            r"ballDrainArmed == HIGH",
-        )
-        self.assertIn("!BallDrainTemporarilyBlocked()", MAIN)
+    def test_drain_requires_fresh_full_trough_and_a_clear_route(self):
+        collected = MAIN.split("boolean BallTroughCollected() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("TroughTrustedPhysicalMatch()", collected)
+        self.assertIn("BIS == TROUGH_BALL_COUNT", collected)
+        self.assertIn("!BallDrainTemporarilyBlocked()", collected)
 
     def test_known_ball_locations_veto_false_drain(self):
-        blocked = re.search(
-            r"boolean BallDrainTemporarilyBlocked\(\) \{(.*?)\n\}",
-            MAIN,
-            re.DOTALL,
-        )
-        self.assertIsNotNone(blocked)
-        for state in (
-            "troughMeasurementInhibited",
-            "shooterLaneSwitch",
-            "ufoshoot",
-            "ufoDetectStartedAt",
-            "ufoWheelWaiting",
-            "MunchiesOwnsGameLoop",
-        ):
-            self.assertIn(state, blocked.group(1))
+        blocked = MAIN.split("boolean BallDrainTemporarilyBlocked() {", 1)[1].split("\n}", 1)[0]
+        for state in ("troughDelivery != TROUGH_IDLE", "ShooterRouteClear(now)",
+                      "TroughUfoBusy()", "MunchiesOwnsGameLoop()"):
+            self.assertIn(state, blocked)
 
     def test_regular_ufo_eject_is_one_guarded_50ms_pulse(self):
         self.assertIn("UFO_COIL_PULSE_MS = 50UL", MAIN)
@@ -97,51 +68,26 @@ class BallDeliverySafetyTests(unittest.TestCase):
         self.assertNotIn('"flipL"', GUARD)
         self.assertNotIn('"flipR"', GUARD)
 
-    def test_trough_filter_uses_median_hysteresis_and_temporal_confirmation(self):
+    def test_trough_uses_median_hysteresis_and_a_shared_settle_window(self):
         analog = (ROOT / "h_analog_test.ino").read_text(encoding="utf-8")
         self.assertIn("int samples[7];", analog)
         self.assertIn("return samples[3];", analog)
-        self.assertIn("TROUGH_SENSOR_HYSTERESIS = 12U", MAIN)
-        self.assertIn("TROUGH_SENSOR_CONFIRM_READS = 4", MAIN)
-        self.assertIn("TROUGH_SENSOR_CONFIRM_MS = 100UL", MAIN)
-        self.assertIn("FilterTroughPresence(i, rawValues[i], now)", MAIN)
-        self.assertIn("SampleTroughSensors(now, HIGH);", MAIN)
-        self.assertIn("ResetTroughSensorFilters();", MAIN)
+        for setting in ("TROUGH_SENSOR_HYSTERESIS = 12U", "TROUGH_SETTLE_MS = 500UL",
+                        "TROUGH_MAX_SAMPLE_GAP_MS = 30UL"):
+            self.assertIn(setting, MAIN)
+        self.assertIn("troughStableMask != previousMask", MAIN)
 
-    def test_trusted_count_never_decreases_from_sensor_samples(self):
-        self.assertIn("int BIS = 0;", MAIN)
-        self.assertIn("BIS--;", MAIN)
-        self.assertIn("if (observed < BIS)", MAIN)
-        self.assertIn("LatchTroughSafetyFault(2, now)", MAIN)
-        self.assertNotIn(
-            "BIS = ballPresent1 + ballPresent2 + ballPresent3 + ballPresent4 + ballPresent5",
-            MAIN,
-        )
-        reconcile = re.search(
-            r"void ReconcileTrustedTrough\(.*?\) \{(.*?)\n\}", MAIN, re.DOTALL
-        )
-        self.assertIsNotNone(reconcile)
-        self.assertIn("BIS = observed;", reconcile.group(1))
-        self.assertIn("troughArrivalArmed == HIGH", reconcile.group(1))
-        self.assertIn("BallDrainTemporarilyBlocked()", reconcile.group(1))
-        self.assertRegex(
-            reconcile.group(1),
-            r"(?s)BallDrainTemporarilyBlocked\(\)\) \{.*?return;.*?BIS = observed;",
-        )
+    def test_count_reconciles_a_departure_and_returns_atomically(self):
+        reconcile = MAIN.split("void ReconcileTrustedTrough", 1)[1].split("\n}", 1)[0]
+        self.assertIn("observed + 1 - troughStockBefore", reconcile)
+        self.assertIn("!troughLaneArrivalSeen", reconcile)
+        self.assertIn("LatchTroughSafetyFault(2, now)", reconcile)
+        self.assertIn("BIS = observed;\n    RecordTroughReturns(returned, now);", reconcile)
 
-    def test_impossible_trough_patterns_are_rejected(self):
-        self.assertIn("boolean DecodeTroughStableMask", MAIN)
-        self.assertIn("return mask == expected;", MAIN)
-        self.assertIn("SetTroughFault(1, now)", MAIN)
-        self.assertIn("TROUGH_COUNT_CONFIRM_MS = 450UL", MAIN)
-
-    def test_new_game_rebuilds_trusted_count_from_stable_sensors(self):
+    def test_new_game_acquires_a_fresh_full_rack(self):
         self.assertIn("void ResetTrustedTroughForNewGame()", MAIN)
         self.assertIn("trustedTroughInitialized = LOW;", MAIN)
-        self.assertRegex(
-            MAIN,
-            r"(?s)intmon = 0;.*?ResetTrustedTroughForNewGame\(\);.*?ball = 1;",
-        )
+        self.assertRegex(MAIN, r"(?s)intmon = 0;.*?ResetTrustedTroughForNewGame\(\);.*?ball = 1;")
 
     def test_sensor_log_protocol_is_switchable_and_rate_limited(self):
         control = (ROOT / "d_light_effects.ino").read_text(encoding="utf-8")
@@ -163,22 +109,9 @@ class BallDeliverySafetyTests(unittest.TestCase):
             r"void SensorTelemetryPoll\(\) \{(.*?)\n\}", MAIN, re.DOTALL
         )
         self.assertIsNotNone(poll)
-        self.assertIn("SampleTroughSensors(now, LOW);", poll.group(1))
-        self.assertNotIn("UpdateTrustedTroughFromStableMask", poll.group(1))
-
-    def test_arrival_epoch_survives_multiple_monotonic_returns(self):
-        reconcile = re.search(
-            r"void ReconcileTrustedTrough\(.*?\) \{(.*?)\n\}", MAIN, re.DOTALL
-        )
-        self.assertIsNotNone(reconcile)
-        accepted = reconcile.group(1).split("if (troughArrivalArmed == HIGH)", 1)[1]
-        self.assertIn("BIS = observed;", accepted)
-        self.assertNotIn("troughArrivalArmed = LOW", accepted)
-        begin = re.search(
-            r"boolean BeginTroughFeed\(\) \{(.*?)\n\}", MAIN, re.DOTALL
-        )
-        self.assertIn("troughArrivalArmed = LOW;", begin.group(1))
-        self.assertIn("troughFeedSeq++;", begin.group(1))
+        self.assertIn("Serial.print(troughLastSampleAt);", poll.group(1))
+        self.assertNotIn("AnalogSensorReadStable(", poll.group(1))
+        self.assertNotIn("SampleTroughSensors(", poll.group(1))
 
     def test_next_ball_waits_for_gui_summary_done(self):
         control = (ROOT / "d_light_effects.ino").read_text(encoding="utf-8")
@@ -187,10 +120,8 @@ class BallDeliverySafetyTests(unittest.TestCase):
         self.assertIn('Serial.print(F("Next,"));', MAIN)
         self.assertIn("Serial.println(summarySession);", MAIN)
         self.assertNotIn("delay(4500);", MAIN)
-        self.assertRegex(
-            MAIN,
-            r"firstplay == HIGH && summaryWaitActive == LOW && shoot == 0",
-        )
+        gate = MAIN.split("boolean BeginTroughFeedFor", 1)[1].split("\n}", 1)[0]
+        self.assertIn("summaryWaitActive", gate)
         self.assertIn('strncmp(s, "SUMMARY_DONE,", 13) == 0', control)
         self.assertIn("session == summarySession", control)
         self.assertIn('Serial.print(F("SUMMARY_ACK,"))', control)
@@ -215,7 +146,7 @@ class BallDeliverySafetyTests(unittest.TestCase):
         )
         self.assertIsNotNone(extra_branch)
         self.assertIn("nextBallIsExtra = HIGH;", extra_branch.group(1))
-        self.assertNotIn("BeginTroughFeed();", extra_branch.group(1))
+        self.assertNotIn("BeginTroughFeedFor(", extra_branch.group(1))
 
 
 if __name__ == "__main__":

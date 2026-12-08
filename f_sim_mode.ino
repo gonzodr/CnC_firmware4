@@ -157,7 +157,7 @@ const SimEvent simScript[] = {
 
 void SimUpdateTrough() {
   for (uint8_t i = 0; i < 5; i++) {
-    simA[i] = (i < troughBalls) ? 50 : 500; // FORDITOTT: <100 = golyo ott van
+    simA[i] = (i < troughBalls) ? 2 : 500; // Same occupied levels as the optos.
   }
 }
 

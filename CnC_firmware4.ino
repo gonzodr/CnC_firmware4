@@ -610,93 +610,72 @@ int weedmeter[] = { 180, 180, 180, 180, 180 }; // index 1..4 = players, [0] unus
 /// Variables for Balltrough
 // Pins
 int ballTroughCoil = 5; // ball trough
-int a1 = 1;
-int a2 = 2;
-int a3 = 7;
-int a4 = 4;
-int a5 = 5;
-int a6 = 6;
-int a7 = 3;
 int a10 = 10;
 // Booleans
 boolean ballsaversw = HIGH; // Turn on the ballsaver
-boolean BallReadState = LOW;
-// A lecsorgas (BIS == 5) megerositese. A golyotarolo infra-szenzorait az
-// UFO-lottery fenyeffektje es a tekercsek zaja egy-egy pillanatra atbillenti
-// a kuszob ala, es egyetlen ilyen minta korabban azonnal "golyo lement"-et
-// jelentett - akkor is, ha a golyo eppen az UFO-ban ult. Ezert tobb egymas
-// utani meres ES egy minimalis ido is kell hozza.
-const uint8_t BALL_DRAIN_CONFIRM_READS = 8;
+const uint8_t TROUGH_BALL_COUNT = 5;
+const uint16_t TROUGH_SENSOR_HYSTERESIS = 12U;
+const unsigned long TROUGH_SAMPLE_PERIOD_MS = 10UL;
+const unsigned long TROUGH_MAX_SAMPLE_GAP_MS = 30UL;
+const unsigned long TROUGH_SETTLE_MS = 500UL;
+const unsigned long TROUGH_FAULT_REPORT_MS = 1000UL;
+const unsigned long TROUGH_SAFETY_REPORT_MS = 2000UL;
+const unsigned long TROUGH_PULSE_MS = 50UL;
+const unsigned long TROUGH_DEPARTURE_WITNESS_MS = 60UL;
+const unsigned long TROUGH_ARRIVAL_TIMEOUT_MS = 2000UL;
+const unsigned long SHOOTER_SWITCH_DEBOUNCE_MS = 25UL;
+const unsigned long SHOOTER_CLEAR_MS = 500UL;
 const unsigned long BALL_DRAIN_CONFIRM_MS = 400UL;
-const unsigned long BALL_DRAIN_ARM_MS = 250UL;
-uint8_t bisFiveReads = 0;
-unsigned long bisFiveSince = 0;
-unsigned long bisBelowFiveSince = 0;
+const unsigned long DAVE_RETURN_TIMEOUT_MS = 8000UL;
+
+uint8_t troughKnownMask = 0;
+uint8_t troughStableMask = 0; // Current Schmitt mask, including transient positions.
+unsigned long troughMaskSince = 0;
+unsigned long troughLastSampleAt = 0;
+boolean troughSampled = LOW;
+boolean troughObservedValid = LOW;
+boolean troughObservedConfirmed = LOW;
+uint8_t troughObservedCount = 0;
+boolean trustedTroughInitialized = LOW;
 boolean ballDrainArmed = LOW;
-// A tartekercs megloki az osszes bent ulo golyot. Az impulzus utan az
-// infrak atmenetileg rendezetlen mintat mutathatnak. A szures tovabb fut,
-// de uj kiadas/drain csak a mechanika rendezodesi ideje utan engedelyezett.
-// Also serialize feeds across a slow delivery + an unrelated lane rollback.
-// Normal delivery must reach the lane within this 2 s mechanical envelope.
-const unsigned long BALL_TROUGH_SETTLE_MS = 2000UL;
-boolean troughMeasurementInhibited = LOW;
-unsigned long troughMeasurementInhibitAt = 0;
-// A GUI 8 masodperces ball-end summaryja mondja meg, mikor valthatunk vissza
-// SCORE-ra es mikor johet a kovetkezo golyo. Regi/leszakadt GUI eseten a
-// timeout megakadalyozza, hogy a gep vegleg golyo nelkul maradjon.
+boolean fullTroughTiming = LOW;
+unsigned long fullTroughSince = 0;
+
+boolean shooterSampled = LOW;
+boolean shooterRawClosed = LOW;
+boolean shooterLaneClosed = LOW;
+unsigned long shooterRawSince = 0;
+unsigned long shooterOpenedAt = 0;
+
+enum TroughDeliveryPhase : uint8_t {
+  TROUGH_IDLE, TROUGH_PULSE, TROUGH_IN_TRANSIT, TROUGH_UNCERTAIN
+};
+TroughDeliveryPhase troughDelivery = TROUGH_IDLE;
+unsigned long troughFeedStartedAt = 0;
+boolean troughHasFed = LOW;
+uint8_t troughStockBefore = 0;
+boolean troughDepartureSeen = LOW;
+boolean troughLaneArrivalSeen = LOW;
+boolean troughSoleDaveBall = LOW;
+boolean troughSaveReserved = LOW;
+
+uint8_t troughFaultCode = 0;
+unsigned long troughFaultSince = 0;
+boolean troughFaultReported = LOW;
+boolean troughSafetyFaultLatched = LOW;
+unsigned long troughSafetyLastReportAt = 0;
+uint8_t pendingBallSaves = 0;
+uint8_t pendingDaveSaves = 0;
+uint8_t expectedSidelaneReturns = 0;
+unsigned long daveReturnStartedAt[TROUGH_BALL_COUNT];
+uint8_t daveReturnHead = 0;
+
+// The GUI's summary ACK and timeout share the first-ball gate.
 boolean summaryWaitActive = LOW;
 unsigned long summaryWaitStartedAt = 0;
 const unsigned long SUMMARY_WAIT_TIMEOUT_MS = 15000UL;
 uint16_t summarySession = 0;
 boolean nextBallIsExtra = LOW;
-// Szenzoronkenti Schmitt-trigger + idobeli megerosites. A nyers ADC-erteket
-// elobb a 7 mintas median szuri (h_analog_test.ino), majd csak akkor valtunk
-// fizikai golyoallapotot, ha az uj oldal legalabb 4 meresen es 100 ms-on at
-// stabil. Az 500 mintas blokkolo atlag helyett ez a tekercszajt is kiszuri,
-// mikozben a flippergombok lekerdezese folyamatos marad.
-const uint16_t TROUGH_SENSOR_HYSTERESIS = 12U;
-const uint8_t TROUGH_SENSOR_CONFIRM_READS = 4;
-const unsigned long TROUGH_SENSOR_CONFIRM_MS = 100UL;
-const unsigned long TROUGH_SENSOR_MAX_SAMPLE_GAP_MS = 150UL;
-boolean troughSensorInitialized[5] = { LOW, LOW, LOW, LOW, LOW };
-boolean troughSensorState[5] = { LOW, LOW, LOW, LOW, LOW };
-boolean troughSensorCandidate[5] = { LOW, LOW, LOW, LOW, LOW };
-uint8_t troughSensorCandidateReads[5] = { 0, 0, 0, 0, 0 };
-unsigned long troughSensorCandidateSince[5] = { 0, 0, 0, 0, 0 };
-unsigned long troughSensorLastSampleAt[5] = { 0, 0, 0, 0, 0 };
-// A BIS mostantol a jatek altal megbizhatoan ismert (trusted) tar-darabszam.
-// Szenzor soha nem csokkentheti: golyo csak a BeginTroughFeed() esemenyre
-// tavozhat. A szenzorok csak stabil, sorfolytonos VISSZAERKEZEST igazolhatnak.
-// Ezzel egy 0/1 -> 900 felmasodperces infrahiba nem tud fantom golyot
-// eltuntetni, majd a visszaallaskor uj drainnek latszani.
-const uint8_t TROUGH_BALL_COUNT = 5;
-const uint8_t TROUGH_COUNT_CONFIRM_READS = 6;
-const unsigned long TROUGH_COUNT_CONFIRM_MS = 450UL;
-const unsigned long TROUGH_TRUST_MATCH_ARM_MS = 250UL;
-const unsigned long TROUGH_FAULT_REPORT_MS = 1000UL;
-boolean trustedTroughInitialized = LOW;
-boolean troughArrivalArmed = LOW;
-boolean troughExpectedSidelaneArrival = LOW;
-boolean troughObservedValid = LOW;
-boolean troughObservedConfirmed = LOW;
-uint8_t troughObservedCount = 0;
-uint8_t troughStableMask = 0;
-uint8_t troughCountCandidate = 255;
-uint8_t troughCountCandidateReads = 0;
-unsigned long troughCountCandidateSince = 0;
-unsigned long troughTrustedMatchSince = 0;
-uint8_t troughFaultCode = 0;
-unsigned long troughFaultSince = 0;
-boolean troughFaultReported = LOW;
-// These survive transient sensor recovery. Only an explicit new game or
-// service drain with a verified full rack starts a new accounting epoch.
-boolean troughSafetyFaultLatched = LOW;
-boolean troughFeedBaselinePending = LOW;
-boolean troughFeedShooterSeen = LOW;
-uint8_t pendingBallSaves = 0;
-uint8_t expectedSidelaneReturns = 0;
-unsigned long troughSafetyLastReportAt = 0;
-const unsigned long TROUGH_SAFETY_REPORT_MS = 2000UL;
 
 // Kapcsolhato, gepjatek kozben is futo CSV-szeru diagnosztika. A GUI csak
 // akkor ker adatot, amikor a szervizmenu SENSOR LOG kapcsoloja aktiv.
@@ -711,19 +690,12 @@ boolean ballHandlerSkip = 0;
 boolean shoot = LOW;
 boolean aftermulti = LOW;
 boolean startmus = LOW; // Start game music when ball ejected
-boolean sidelaneBallsaverSw = LOW;
+boolean daveOutlaneDClosed = LOW;
+boolean daveOutlaneEClosed = LOW;
+unsigned long daveOutlaneDLastClosedAt = 0;
+unsigned long daveOutlaneELastClosedAt = 0;
 boolean maxBallSw = LOW; // SpaceCoke: az utolso tarolt golyo keslelteto kapcsoloja
 // Integers
-int miv1 = 0;
-int miv2 = 0;
-int miv3 = 0;
-int miv4 = 0;
-int miv5 = 0;
-int ball1 = 0;
-int ball2 = 0;
-int ball3 = 0;
-int ball4 = 0;
-int ball5 = 0;
 const uint32_t NORMAL_BALL_SAVE_MS_STANDARD = 10000UL;
 const uint32_t NORMAL_BALL_SAVE_MS_COOP = 5000UL;
 const uint32_t NORMAL_BALL_SAVE_MS_QUICK = 15000UL;
@@ -738,12 +710,6 @@ boolean coopTeamExtraBallAwarded = LOW;
 // van elol, ezert kell ide az explicit extern.
 extern uint16_t analogThreshold[];
 
-int ballPresent1 = 0;
-int ballPresent2 = 0;
-int ballPresent3 = 0;
-int ballPresent4 = 0;
-int ballPresent5 = 0;
-int shootfail = 0;
 int BIS = 0;
 int BIP;
 int player = 1;       // Player
@@ -790,7 +756,6 @@ enum MunchiesStartContext : uint8_t {
   PUFF_STANDALONE_CHALLENGE
 };
 // Timers
-unsigned long shoottimer = 0;
 unsigned long shoottimer2 = 0;
 unsigned long ballsavetimer = 0;
 unsigned long ballHandlerSkipTimer = 0;
@@ -828,7 +793,6 @@ int shooterLaneSwitch = 13; // shooterlane switch
 int shooterlaneCoil = 6; // shooterlane kicker
 int ballShooterButton = 51; // ballShooterSwitch
 // Booleans
-boolean shootfailchk = 0;
 boolean AutoKick = LOW;
 boolean kick = LOW;
 boolean firstplay = HIGH;
@@ -964,9 +928,9 @@ const unsigned long SERVICE_GAME_ARMED_TIMEOUT_MS = 8000UL;
 // Szervizbe lepve a GUI rogton menu-re valt, a firmware pedig a hatterben
 // varja meg, hogy minden golyo visszakeruljon a tarba.
 boolean serviceAbortActive = LOW;
-boolean serviceAbortUfoPulse = LOW;
+boolean serviceAbortUfoTried = LOW;
 boolean serviceAbortShooterPulse = LOW;
-unsigned long serviceAbortUfoAt = 0;
+boolean serviceAbortShooterTried = LOW;
 unsigned long serviceAbortShooterAt = 0;
 unsigned long serviceAbortFullSince = 0;
 // Commercial-style plumb-bob tilt: ket figyelmeztetes utan a harmadik,
@@ -1102,7 +1066,6 @@ unsigned long previousMillis = 0;
 unsigned long blinkypreviousMillis = 0;
 unsigned long cigarpreviousMillis = 0;
 unsigned long effectpreviousMillis = 0;
-unsigned long BallpreviousMillis = 0;
 unsigned long weedtimer = 0;
 unsigned long sltimer = 0;
 unsigned long gsltimer = 0;
@@ -1239,6 +1202,7 @@ void loop() {
   CoilGuardReport(); // jelzi a sorosra, ha a tekercsvedelem kozbelepett
   RamWatchReport(); // csak uj SRAM-melypontnal szolal meg (l_ram_watch.ino)
   SimPoll();         // probapadi szimulator lepteto - eles buildben ures
+  UpdateBallTrough(); // Physical observation also runs during UI and minigame ownership.
   AnalogTestPoll();  // analog teszt-stream a szerviz menunek (h_analog_test.ino)
   PollControlSerial(); // Highscore Exit es LT/MG parancsok kozos sorparserben.
   ServiceTroughSafety(); // Fault reporting is independent of sensor logging.
@@ -1368,155 +1332,104 @@ void loop() {
 ///////////////////////////////////
 
 void ResetBallDrainQualification() {
-  bisFiveReads = 0;
-  bisFiveSince = 0;
-  bisBelowFiveSince = 0;
+  fullTroughTiming = LOW;
   ballDrainArmed = LOW;
 }
 
 void ResetTroughSensorFilters() {
-  for (uint8_t i = 0; i < 5; i++) {
-    troughSensorInitialized[i] = LOW;
-    troughSensorCandidateReads[i] = 0;
-    troughSensorCandidateSince[i] = 0;
-    troughSensorLastSampleAt[i] = 0;
-  }
+  troughKnownMask = 0;
   troughStableMask = 0;
+  troughSampled = LOW;
   troughObservedValid = LOW;
   troughObservedConfirmed = LOW;
-  troughCountCandidate = 255;
-  troughCountCandidateReads = 0;
-  troughCountCandidateSince = 0;
-  troughTrustedMatchSince = 0;
+  troughDepartureSeen = LOW;
+  fullTroughTiming = LOW;
 }
 
 void ResetTrustedTroughForNewGame() {
   ResetPendingBallSaves();
-  BIS = 0;
   trustedTroughInitialized = LOW;
-  troughArrivalArmed = LOW;
-  troughExpectedSidelaneArrival = LOW;
-  troughMeasurementInhibited = LOW;
-  if (troughSafetyFaultLatched == LOW) ClearTroughFault();
-  troughFeedBaselinePending = LOW;
-  troughFeedShooterSeen = LOW;
-  // Keep a previous latch visible until this deliberate restart has
-  // actually acquired a fresh, stable full rack in ReconcileTrustedTrough.
+  troughDelivery = TROUGH_IDLE;
+  troughHasFed = LOW;
+  troughLaneArrivalSeen = LOW;
+  shooterSampled = LOW;
+  digitalWrite(ballTroughCoil, LOW);
+  shoot = LOW;
+  if (!troughSafetyFaultLatched) ClearTroughFault();
   ResetTroughSensorFilters();
   ResetBallDrainQualification();
 }
 
-boolean FilterTroughPresence(uint8_t index, int value, unsigned long now) {
-  const uint16_t threshold = analogThreshold[index];
-  if (troughSensorInitialized[index] == LOW) {
-    troughSensorInitialized[index] = HIGH;
-    troughSensorState[index] = (value < threshold) ? HIGH : LOW;
-    troughSensorLastSampleAt[index] = now;
-    return troughSensorState[index];
-  }
-
-  // Hosszu mintaveteli szunet utan egy regi jelolt allapotot ne fogadjunk el
-  // folytatasnak. Ez a BallReadState szuneteit is biztonsagosan kezeli.
-  if (now - troughSensorLastSampleAt[index] > TROUGH_SENSOR_MAX_SAMPLE_GAP_MS) {
-    troughSensorCandidateReads[index] = 0;
-    troughSensorCandidateSince[index] = 0;
-  }
-  troughSensorLastSampleAt[index] = now;
-
-  const uint16_t lower = (threshold > TROUGH_SENSOR_HYSTERESIS) ?
-                         threshold - TROUGH_SENSOR_HYSTERESIS : 0;
-  const uint16_t upper = (threshold + TROUGH_SENSOR_HYSTERESIS < 1023U) ?
-                         threshold + TROUGH_SENSOR_HYSTERESIS : 1023U;
-  boolean requested = troughSensorState[index];
-  if (troughSensorState[index] == HIGH && value >= upper) requested = LOW;
-  if (troughSensorState[index] == LOW && value <= lower) requested = HIGH;
-
-  if (requested == troughSensorState[index]) {
-    troughSensorCandidateReads[index] = 0;
-    troughSensorCandidateSince[index] = 0;
-    return troughSensorState[index];
-  }
-
-  if (troughSensorCandidateReads[index] == 0 ||
-      troughSensorCandidate[index] != requested) {
-    troughSensorCandidate[index] = requested;
-    troughSensorCandidateReads[index] = 1;
-    troughSensorCandidateSince[index] = now;
-    return troughSensorState[index];
-  }
-
-  if (troughSensorCandidateReads[index] < 255) {
-    troughSensorCandidateReads[index]++;
-  }
-  if (troughSensorCandidateReads[index] >= TROUGH_SENSOR_CONFIRM_READS &&
-      now - troughSensorCandidateSince[index] >= TROUGH_SENSOR_CONFIRM_MS) {
-    troughSensorState[index] = requested;
-    troughSensorCandidateReads[index] = 0;
-    troughSensorCandidateSince[index] = 0;
-  }
-  return troughSensorState[index];
-}
-
-// Egy mechanikailag rendezett tarban a golyok az elso erzekelotol kezdve
-// megszakitas nelkul allnak: 00000, 00001, 00011 ... 11111 (bit0=A0).
-// A 00101-szeru lyukas minta atmenet vagy szenzorhiba, nem golyodarabszam.
-boolean DecodeTroughStableMask(uint8_t mask, uint8_t* count) {
-  uint8_t n = 0;
-  for (uint8_t i = 0; i < TROUGH_BALL_COUNT; i++) {
-    if (mask & (1U << i)) n++;
-  }
-  *count = n;
-  const uint8_t expected = (n == 0) ? 0 : (uint8_t)((1U << n) - 1U);
-  return mask == expected;
-}
-
-// ADC + egyedi Schmitt/debounce. A trusted BIS-t ez meg nem irja at.
-// updateFilter=LOW kell az adagolas utani rendezkedesi ablakban: a nyers
-// diagnosztika ilyenkor is latszik, de a jatek szuroallapota erintetlen.
-void SampleTroughSensors(unsigned long now, boolean updateFilter) {
-  ball1 = AnalogSensorReadStable(PIN_A0);
-  ball2 = AnalogSensorReadStable(PIN_A1);
-  ball3 = AnalogSensorReadStable(PIN_A2);
-  ball4 = AnalogSensorReadStable(PIN_A3);
-  ball5 = AnalogSensorReadStable(PIN_A4);
-
-  sensorLogRaw[0] = ball1;
-  sensorLogRaw[1] = ball2;
-  sensorLogRaw[2] = ball3;
-  sensorLogRaw[3] = ball4;
-  sensorLogRaw[4] = ball5;
-
+void SampleTroughSensors(unsigned long now, boolean continuous) {
+  const uint8_t pins[] = {PIN_A0, PIN_A1, PIN_A2, PIN_A3, PIN_A4, PIN_A5};
+  const uint8_t previousMask = troughStableMask;
+  const uint8_t previousKnown = troughKnownMask;
   sensorLogRawBIS = 0;
-  const int rawValues[5] = { ball1, ball2, ball3, ball4, ball5 };
-  for (uint8_t i = 0; i < TROUGH_BALL_COUNT; i++) {
-    if (rawValues[i] < analogThreshold[i]) sensorLogRawBIS++;
-  }
-  if (updateFilter == LOW) return;
-
-  // A pause cannot count as continuously observed presence. Keep the
-  // trusted inventory, but restart the physical/drain confirmation window.
-  if (troughSensorInitialized[0] == HIGH &&
-      now - troughSensorLastSampleAt[0] > TROUGH_SENSOR_MAX_SAMPLE_GAP_MS) {
-    troughCountCandidate = 255;
-    troughCountCandidateReads = 0;
-    troughCountCandidateSince = 0;
-    troughObservedConfirmed = LOW;
-    troughTrustedMatchSince = 0;
-    bisFiveReads = 0;
-    bisFiveSince = 0;
-    bisBelowFiveSince = 0;
-  }
-  troughStableMask = 0;
-  for (uint8_t i = 0; i < TROUGH_BALL_COUNT; i++) {
-    if (FilterTroughPresence(i, rawValues[i], now)) {
-      troughStableMask |= (1U << i);
+  for (uint8_t i = 0; i < sizeof(pins); i++) {
+    const uint16_t value = AnalogSensorReadStable(pins[i]);
+    sensorLogRaw[i] = value;
+    if (i == TROUGH_BALL_COUNT) break;
+    const uint16_t threshold = analogThreshold[i];
+    if (value < threshold) sensorLogRawBIS++;
+    const uint8_t bit = 1U << i;
+    const uint16_t lower = threshold > TROUGH_SENSOR_HYSTERESIS
+        ? threshold - TROUGH_SENSOR_HYSTERESIS : 0;
+    const uint16_t upper = threshold + TROUGH_SENSOR_HYSTERESIS < 1023U
+        ? threshold + TROUGH_SENSOR_HYSTERESIS : 1023U;
+    if (value <= lower) {
+      troughStableMask |= bit;
+      troughKnownMask |= bit;
+    } else if (value >= upper) {
+      troughStableMask &= ~bit;
+      troughKnownMask |= bit;
     }
   }
-  ballPresent1 = (troughStableMask & 0x01U) ? 1 : 0;
-  ballPresent2 = (troughStableMask & 0x02U) ? 1 : 0;
-  ballPresent3 = (troughStableMask & 0x04U) ? 1 : 0;
-  ballPresent4 = (troughStableMask & 0x08U) ? 1 : 0;
-  ballPresent5 = (troughStableMask & 0x10U) ? 1 : 0;
+  if (!continuous || troughStableMask != previousMask || troughKnownMask != previousKnown) {
+    troughMaskSince = now;
+    fullTroughTiming = LOW;
+  }
+  uint8_t count = 0;
+  for (uint8_t bits = troughStableMask; bits != 0; bits >>= 1) count += bits & 1U;
+  troughObservedCount = count;
+  troughObservedValid = troughKnownMask == 0x1FU && troughStableMask == (1U << count) - 1U;
+  troughObservedConfirmed = troughObservedValid && now - troughMaskSince >= TROUGH_SETTLE_MS;
+}
+
+void ObserveTroughShooter(unsigned long now, boolean continuous) {
+  const boolean closed = SimDigitalRead(shooterLaneSwitch) == LOW;
+  if (!shooterSampled) {
+    shooterSampled = HIGH;
+    shooterLaneClosed = closed;
+    shooterOpenedAt = now;
+  }
+  if (!continuous || closed != shooterRawClosed) {
+    shooterRawClosed = closed;
+    shooterRawSince = now;
+  }
+  if (closed == shooterLaneClosed || now - shooterRawSince < SHOOTER_SWITCH_DEBOUNCE_MS) return;
+  shooterLaneClosed = closed;
+  if (!closed) {
+    shooterOpenedAt = now;
+  } else if ((troughDelivery == TROUGH_PULSE || troughDelivery == TROUGH_IN_TRANSIT) &&
+             shooterRawSince - troughFeedStartedAt <= TROUGH_ARRIVAL_TIMEOUT_MS) {
+    troughLaneArrivalSeen = HIGH;
+  }
+}
+
+boolean TroughSampleFresh(unsigned long now) {
+  return troughSampled && now - troughLastSampleAt <= TROUGH_MAX_SAMPLE_GAP_MS;
+}
+
+boolean ShooterRouteClear(unsigned long now) {
+  return TroughSampleFresh(now) && !shooterLaneClosed && !shooterRawClosed &&
+         SimDigitalRead(shooterLaneSwitch) == HIGH && kick == 0 &&
+         now - shooterRawSince >= SHOOTER_SWITCH_DEBOUNCE_MS &&
+         now - shooterOpenedAt >= SHOOTER_CLEAR_MS;
+}
+
+boolean TroughUfoBusy() {
+  return sensorLogRaw[5] < analogThreshold[5] || ufoCoilPulseActive || ufoshoot != 0 ||
+         ufoDetectStartedAt != 0 || ufoWheelWaiting == HIGH;
 }
 
 void SetTroughFault(uint8_t code, unsigned long now) {
@@ -1548,7 +1461,6 @@ void LatchTroughSafetyFault(uint8_t code, unsigned long now) {
   if (troughSafetyFaultLatched == HIGH) return;
   SetTroughFault(code, now);
   troughSafetyFaultLatched = HIGH;
-  troughArrivalArmed = LOW;
   ResetBallDrainQualification();
   SendTroughSafetyState();
 }
@@ -1564,183 +1476,149 @@ void ServiceTroughSafety() {
   }
 }
 
+boolean TroughFullAndClear(unsigned long now) {
+  return troughObservedConfirmed && troughObservedCount == TROUGH_BALL_COUNT &&
+         ShooterRouteClear(now) && !TroughUfoBusy();
+}
+
 boolean RecoverTroughAfterService() {
   const unsigned long now = millis();
-  if (serviceAbortActive != HIGH || serviceAbortFullSince == 0 ||
-      now - serviceAbortFullSince < 500UL ||
-      troughObservedValid != HIGH || troughObservedConfirmed != HIGH ||
-      troughObservedCount != TROUGH_BALL_COUNT || !TroughSensorsSettled(now) ||
-      troughMeasurementInhibited == HIGH || shoot != 0 || kick != 0 ||
-      SimDigitalRead(shooterLaneSwitch) == LOW) return false;
-  // Deliberate service abort + a confirmed full rack is a controlled reset.
+  if (!serviceAbortActive || serviceAbortFullSince == 0 ||
+      now - serviceAbortFullSince < TROUGH_SETTLE_MS || !TroughFullAndClear(now)) return false;
   BIS = TROUGH_BALL_COUNT;
   ResetPendingBallSaves();
   trustedTroughInitialized = HIGH;
   troughSafetyFaultLatched = LOW;
-  troughFeedBaselinePending = LOW;
-  troughFeedShooterSeen = LOW;
-  troughArrivalArmed = LOW;
-  troughTrustedMatchSince = 0;
+  troughDelivery = TROUGH_IDLE;
+  troughHasFed = LOW;
+  shoot = LOW;
   ClearTroughFault();
   ResetBallDrainQualification();
   Serial.println(F("TROUGH_SAFETY,OK"));
-  troughSafetyLastReportAt = millis();
-  return true;
-}
-
-// Csak stabil es novekvo fizikai kep modosithatja a trusted szamlalot.
-// A csokkenest kizarolag BeginTroughFeed() vegzi egy konkret tekercspulzushoz
-// kotve. Ha a fizikai kep kevesebbet mutat, megjegyezzuk a hibat, de BIS marad.
-void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
-  if (trustedTroughInitialized == LOW) {
-    // A deliberately started game still needs all five balls accounted for.
-    if (observed != TROUGH_BALL_COUNT) {
-      SetTroughFault(3, now);
-      return;
-    }
-    BIS = observed;
-    trustedTroughInitialized = HIGH;
-    troughSafetyFaultLatched = LOW;
-    troughFeedBaselinePending = LOW;
-    troughArrivalArmed = (observed < TROUGH_BALL_COUNT) ? HIGH : LOW;
-    troughTrustedMatchSince = now;
-    ClearTroughFault();
-    ResetBallDrainQualification();
-    Serial.println(F("TROUGH_SAFETY,OK"));
-    troughSafetyLastReportAt = millis();
-    return;
-  }
-  if (troughSafetyFaultLatched == HIGH) return;
-
-  if (observed == BIS) {
-    // A settled missing-ball observation is valid departure evidence even
-    // while the fed ball waits in the shooter lane. It cannot itself drain.
-    if (troughFeedBaselinePending == HIGH && BIS < TROUGH_BALL_COUNT) {
-      troughFeedBaselinePending = LOW;
-      troughArrivalArmed = HIGH;
-      ballDrainArmed = HIGH; // The confirmed count already exceeds the 250 ms arm time.
-      troughTrustedMatchSince = now;
-      ClearTroughFault();
-      return;
-    }
-    if (BallDrainTemporarilyBlocked()) {
-      troughTrustedMatchSince = 0;
-      return;
-    }
-    if (troughTrustedMatchSince == 0) troughTrustedMatchSince = now;
-    if (BIS < TROUGH_BALL_COUNT &&
-        now - troughTrustedMatchSince >= TROUGH_TRUST_MATCH_ARM_MS) {
-      troughArrivalArmed = HIGH;
-      troughFeedBaselinePending = LOW;
-    }
-    ClearTroughFault();
-    return;
-  }
-
-  troughTrustedMatchSince = 0;
-  if (observed < BIS) {
-    // Fontos: ezt akarhany masodpercig produkalhatja egy szakado infra,
-    // a trusted darabszam akkor sem csokkenhet magatol.
-    if (!BallDrainTemporarilyBlocked()) LatchTroughSafetyFault(2, now);
-    return;
-  }
-
-  if (troughFeedBaselinePending == HIGH) {
-    // A fast return may hide the intermediate count. Wait for this feed's
-    // shooter/launch evidence; a missing snapshot is not an inventory fault.
-    SetTroughFault(3, now);
-    return;
-  }
-  if (troughArrivalArmed == HIGH) {
-    const uint8_t returned = observed - BIS;
-    BIS = observed; // egy mintaveteli ablakban tobb multiball is visszaerhet
-    RecordTroughReturns(returned);
-    // Ez egy feed-epoch engedelye, nem one-shot flag: gyors 2->3->4 vagy
-    // kozvetlen 2->4 visszateresnel minden monoton novekedes ervenyes.
-    // Csak a kovetkezo BeginTroughFeed() torli.
-    troughTrustedMatchSince = now;
-    ClearTroughFault();
-    bisFiveReads = 0;
-    bisFiveSince = 0;
-    return;
-  }
-
-  // Novekedes ismert launch vagy stabil, egyezo alapallapot nelkul: peldaul
-  // adagolas utan visszarendezodo golyok fals 5-os mintaja. Fail-safe: varunk.
-  SetTroughFault(3, now);
-}
-
-boolean TroughSensorsSettled(unsigned long now) {
-  for (uint8_t i = 0; i < TROUGH_BALL_COUNT; i++) {
-    // A recovering input invalidates the old mask immediately. Do not wait
-    // for the debounce to finish before cancelling a pending drain.
-    if (troughSensorInitialized[i] == LOW ||
-        troughSensorCandidateReads[i] != 0 ||
-        now - troughSensorLastSampleAt[i] > TROUGH_SENSOR_MAX_SAMPLE_GAP_MS) return false;
-  }
+  troughSafetyLastReportAt = now;
   return true;
 }
 
 boolean TroughTrustedPhysicalMatch() {
-  return troughSafetyFaultLatched == LOW && troughFeedBaselinePending == LOW &&
-         trustedTroughInitialized == HIGH && troughObservedValid == HIGH &&
-         troughObservedConfirmed == HIGH && troughObservedCount == BIS &&
-         TroughSensorsSettled(millis());
+  return !troughSafetyFaultLatched && troughDelivery == TROUGH_IDLE &&
+         trustedTroughInitialized && troughObservedConfirmed &&
+         troughObservedCount == BIS && TroughSampleFresh(millis());
 }
 
-void UpdateTrustedTroughFromStableMask(unsigned long now) {
-  uint8_t observed = 0;
-  troughObservedValid = DecodeTroughStableMask(troughStableMask, &observed);
-  troughObservedCount = observed;
-  if (troughObservedValid == LOW || !TroughSensorsSettled(now)) {
-    troughObservedConfirmed = LOW;
-    troughCountCandidate = 255;
-    troughCountCandidateReads = 0;
-    troughCountCandidateSince = 0;
-    troughTrustedMatchSince = 0;
-    if (troughObservedValid == LOW) {
-      SetTroughFault(1, now); // physically impossible, noncontiguous pattern
-    }
-    bisFiveReads = 0;
-    bisFiveSince = 0;
-    bisBelowFiveSince = 0;
+void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
+  if (!trustedTroughInitialized) {
+    if (!TroughFullAndClear(now)) return;
+    BIS = observed;
+    trustedTroughInitialized = HIGH;
+    troughSafetyFaultLatched = LOW;
+    ClearTroughFault();
+    Serial.println(F("TROUGH_SAFETY,OK"));
+    troughSafetyLastReportAt = now;
     return;
   }
+  if (troughSafetyFaultLatched || troughDelivery == TROUGH_PULSE) return;
 
-  if (troughCountCandidate != observed) {
-    troughCountCandidate = observed;
-    troughCountCandidateReads = 1;
-    troughCountCandidateSince = now;
-    troughObservedConfirmed = LOW;
-    return;
+  if (troughDelivery == TROUGH_IN_TRANSIT) {
+    // The intermediate one-ball drop can witness departure even if the
+    // settled stock has since risen. From a full rack (or a sole DAVE ball in
+    // the return chute) no other ball can explain a fresh lane arrival.
+    if (!troughLaneArrivalSeen ||
+        !(troughDepartureSeen || troughStockBefore == TROUGH_BALL_COUNT || troughSoleDaveBall) ||
+        observed + 1 < troughStockBefore) return;
+    if (observed == TROUGH_BALL_COUNT && !TroughFullAndClear(now)) return;
+
+    const uint8_t returned = observed + 1 - troughStockBefore;
+    if (troughSaveReserved) {
+      if (lastTroughFeedReason == 3 && pendingDaveSaves != 0) pendingDaveSaves--;
+      if (lastTroughFeedReason != 3 && pendingBallSaves != 0) pendingBallSaves--;
+    }
+    troughSaveReserved = LOW;
+    troughDelivery = TROUGH_IDLE;
+    ballDrainArmed = HIGH;
+    BIS = observed;
+    RecordTroughReturns(returned, now);
+  } else {
+    if (observed < BIS) {
+      LatchTroughSafetyFault(2, now);
+      return;
+    }
+    if (observed > BIS) {
+      if (observed == TROUGH_BALL_COUNT && !TroughFullAndClear(now)) return;
+      const uint8_t returned = observed - BIS;
+      BIS = observed;
+      RecordTroughReturns(returned, now);
+    }
   }
-  if (troughCountCandidateReads < 255) troughCountCandidateReads++;
-  troughObservedConfirmed =
-      (troughCountCandidateReads >= TROUGH_COUNT_CONFIRM_READS &&
-       now - troughCountCandidateSince >= TROUGH_COUNT_CONFIRM_MS);
-  if (troughObservedConfirmed == HIGH) {
-    ReconcileTrustedTrough(observed, now);
+  ClearTroughFault();
+}
+
+void UpdateBallTrough() {
+  const unsigned long now = millis();
+  if (troughDelivery == TROUGH_PULSE && now - troughFeedStartedAt >= TROUGH_PULSE_MS) {
+    digitalWrite(ballTroughCoil, LOW);
+    troughDelivery = TROUGH_IN_TRANSIT;
+    firstplay = LOW;
+  }
+  if (troughSampled && now - troughLastSampleAt < TROUGH_SAMPLE_PERIOD_MS) return;
+  const boolean continuous = TroughSampleFresh(now);
+  if (troughSampled && !continuous) NoteTroughSampleGap(now);
+  SampleTroughSensors(now, continuous);
+  ObserveTroughShooter(now, continuous);
+  troughLastSampleAt = now;
+  troughSampled = HIGH;
+  ExpireDaveReturns(now);
+
+  if (troughDelivery == TROUGH_IN_TRANSIT && troughObservedValid &&
+      troughObservedCount + 1 == troughStockBefore &&
+      now - troughMaskSince >= TROUGH_DEPARTURE_WITNESS_MS) {
+    // Corroboration for the lane edge only. The shared 500 ms window
+    // still governs stock, return credit, a new pulse and ball end.
+    troughDepartureSeen = HIGH;
+  }
+  if (troughObservedConfirmed) ReconcileTrustedTrough(troughObservedCount, now);
+  if (troughDelivery == TROUGH_IN_TRANSIT) {
+    // When both witnesses are available the optical window can finish
+    // independently. Until reconciliation the route and the request stay locked.
+    const boolean sourceSeen = troughDepartureSeen ||
+                               troughStockBefore == TROUGH_BALL_COUNT || troughSoleDaveBall;
+    const unsigned long limit = TROUGH_ARRIVAL_TIMEOUT_MS + (troughLaneArrivalSeen
+        ? TROUGH_SETTLE_MS : SHOOTER_SWITCH_DEBOUNCE_MS + TROUGH_MAX_SAMPLE_GAP_MS);
+    if ((!troughLaneArrivalSeen || !sourceSeen) && now - troughFeedStartedAt > limit) {
+      troughDelivery = TROUGH_UNCERTAIN;
+      LatchTroughSafetyFault(4, now);
+    } else if (troughObservedConfirmed && troughObservedCount + 1 < troughStockBefore) {
+      troughDelivery = TROUGH_UNCERTAIN;
+      LatchTroughSafetyFault(4, now);
+    }
+  }
+  if (troughKnownMask == 0x1FU && !troughObservedValid &&
+      now - troughMaskSince >= TROUGH_SETTLE_MS) SetTroughFault(1, now);
+
+  if (TroughTrustedPhysicalMatch() && TroughFullAndClear(now) &&
+      !BallDrainTemporarilyBlocked()) {
+    if (!fullTroughTiming) fullTroughSince = now;
+    fullTroughTiming = HIGH;
+  } else {
+    fullTroughTiming = LOW;
   }
 }
 
 uint16_t TroughSensorStateFlags() {
   // A GUI CSV-bontasahoz rogzitett bitkiosztas:
-  // 0=inhibit, 1=shoot, 2=kick, 3=shooter switch, 4=UFO busy,
+  // 0=stock unavailable, 1=shoot, 2=kick, 3=shooter switch, 4=UFO busy,
   // 5=ballsave, 6=multiball, 7=drain armed.
-  // 8=latched accounting fault, 9=post-feed baseline pending.
+  // 8=latched accounting fault, 9=delivery outstanding.
   uint16_t flags = 0;
-  if (troughMeasurementInhibited == HIGH) flags |= (1U << 0);
+  if (!troughObservedConfirmed || troughDelivery != TROUGH_IDLE) flags |= (1U << 0);
   if (shoot != 0) flags |= (1U << 1);
   if (kick != 0) flags |= (1U << 2);
-  if (SimDigitalRead(shooterLaneSwitch) == LOW) flags |= (1U << 3);
-  if (ufoshoot != 0 || ufoDetectStartedAt != 0 || ufoWheelWaiting == HIGH) {
-    flags |= (1U << 4);
-  }
+  if (shooterLaneClosed) flags |= (1U << 3);
+  if (TroughUfoBusy()) flags |= (1U << 4);
   if (ballsaversw == HIGH) flags |= (1U << 5);
   if (multiball != 0) flags |= (1U << 6);
   if (ballDrainArmed == HIGH) flags |= (1U << 7);
   if (troughSafetyFaultLatched == HIGH) flags |= (1U << 8);
-  if (troughFeedBaselinePending == HIGH) flags |= (1U << 9);
+  if (troughDelivery != TROUGH_IDLE) flags |= (1U << 9);
   return flags;
 }
 
@@ -1763,13 +1641,10 @@ void SensorTelemetryPoll() {
   if (sensorLogLastAt != 0 && now - sensorLogLastAt < SENSOR_LOG_INTERVAL_MS) return;
   sensorLogLastAt = now;
 
-  // Szigoruan megfigyelo ut: a logging ON/OFF nem valtoztathatja meg sem a
-  // debounce-ot, sem a trusted szamlalot, sem a drain idoziteset.
-  SampleTroughSensors(now, LOW);
-  sensorLogRaw[5] = AnalogSensorReadStable(PIN_A5);
+  // The main-loop scan owns A0–A5. Report its timestamp and cached values.
 
   Serial.print(F("SENSOR_DATA,"));
-  Serial.print(now);
+  Serial.print(troughLastSampleAt);
   for (uint8_t i = 0; i < 6; i++) {
     Serial.print(',');
     Serial.print(sensorLogRaw[i]);
@@ -1789,9 +1664,9 @@ void SensorTelemetryPoll() {
   Serial.print(',');
   Serial.print(firstplay ? 1 : 0);
   Serial.print(',');
-  Serial.print(sidelaneBallsaverSw ? 1 : 0);
+  Serial.print(pendingDaveSaves != 0 ? 1 : 0);
   Serial.print(',');
-  Serial.print(troughArrivalArmed ? 1 : 0);
+  Serial.print(ballDrainArmed ? 1 : 0);
   Serial.print(',');
   Serial.print(troughFaultCode);
   Serial.print(',');
@@ -1817,104 +1692,118 @@ void SensorTelemetryPoll() {
   }
 }
 
-boolean BallSaveActive() {
+boolean BallSaveActiveAt(unsigned long now) {
   return ballsaversw == HIGH && ballsavetimer != 0 && BIP > 0 &&
-         ballTilted == LOW && millis() - ballsavetimer < ballsavetime;
+         ballTilted == LOW && now - ballsavetimer < ballsavetime;
+}
+
+boolean BallSaveActive() {
+  return BallSaveActiveAt(millis());
 }
 
 void ResetPendingBallSaves() {
   pendingBallSaves = 0;
+  pendingDaveSaves = 0;
   expectedSidelaneReturns = 0;
-  sidelaneBallsaverSw = LOW;
+  daveReturnHead = 0;
+  troughSaveReserved = LOW;
 }
 
-void RecordTroughReturns(uint8_t returned) {
-  // An early Dave replacement already paid for its eventual rack arrival.
+void ConsumeDaveReturn() {
+  daveReturnHead = (daveReturnHead + 1) % TROUGH_BALL_COUNT;
+  expectedSidelaneReturns--;
+}
+
+void ExpireDaveReturns(unsigned long now) {
+  while (expectedSidelaneReturns != 0 &&
+         now - daveReturnStartedAt[daveReturnHead] >= DAVE_RETURN_TIMEOUT_MS) {
+    ConsumeDaveReturn();
+    Serial.println(F("TROUGH_DAVE,RETURN_TIMEOUT"));
+  }
+}
+
+uint8_t BallSaveDeficit() {
+  const int missing = BIS + BIP + expectedSidelaneReturns - TROUGH_BALL_COUNT;
+  if (missing <= 0) return 0;
+  return missing > TROUGH_BALL_COUNT ? TROUGH_BALL_COUNT : missing;
+}
+
+void QueueDaveSave(unsigned long now) {
+  if (!BallSaveActiveAt(now) || expectedSidelaneReturns >= TROUGH_BALL_COUNT) return;
+  const uint8_t tail = (daveReturnHead + expectedSidelaneReturns) % TROUGH_BALL_COUNT;
+  daveReturnStartedAt[tail] = now;
+  expectedSidelaneReturns++;
+  if (pendingDaveSaves + pendingBallSaves < BallSaveDeficit()) pendingDaveSaves++;
+}
+
+void RecordTroughReturns(uint8_t returned, unsigned long now) {
+  // DAVE already earned its replacement as the ball left the playfield.
   while (returned != 0 && expectedSidelaneReturns != 0) {
     returned--;
-    expectedSidelaneReturns--;
+    ConsumeDaveReturn();
   }
-  if (BallSaveActive()) {
-    const int missing = BIS + BIP + expectedSidelaneReturns - TROUGH_BALL_COUNT;
-    while (returned != 0 && pendingBallSaves < TROUGH_BALL_COUNT &&
-           pendingBallSaves < missing) {
-      pendingBallSaves++;
-      returned--;
-    }
+  if (!BallSaveActiveAt(now)) return;
+  const uint8_t deficit = BallSaveDeficit();
+  while (returned != 0 && pendingDaveSaves + pendingBallSaves < deficit) {
+    pendingBallSaves++;
+    returned--;
   }
 }
 
-// Reserve stock once. Retry pulses never reserve a second ball.
-boolean BeginTroughFeed() {
-  if (shoot != 0 || trustedTroughInitialized == LOW || BIS <= 0) return false;
-  if (troughMeasurementInhibited == HIGH || kick != 0 ||
-      SimDigitalRead(shooterLaneSwitch) == LOW) return false;
-  // This common gate covers first ball, all saves and multiball top-ups,
-  // including the explicit Dave-lane and delayed SpaceCoke paths.
-  if (!TroughTrustedPhysicalMatch()) return false;
-  BIS--;
-  troughFeedSeq++;
-  if (troughFeedSeq == 0) troughFeedSeq = 1;
-  troughArrivalArmed = LOW;
-  troughFeedBaselinePending = HIGH;
-  troughFeedShooterSeen = LOW;
-  troughTrustedMatchSince = 0;
-  troughObservedConfirmed = LOW;
-  troughCountCandidate = 255;
-  troughCountCandidateReads = 0;
-  troughCountCandidateSince = 0;
-  ResetTroughSensorFilters();
-  troughMeasurementInhibited = HIGH;
-  troughMeasurementInhibitAt = millis();
-  shoottimer = troughMeasurementInhibitAt;
-  shoottimer2 = troughMeasurementInhibitAt;
-  shoot = 1;
-  return true;
+boolean BallSavesPending() {
+  return pendingBallSaves != 0 || pendingDaveSaves != 0;
 }
 
 boolean BeginTroughFeedFor(uint8_t reason) {
-  if (!BeginTroughFeed()) return false;
+  const unsigned long now = millis();
+  if (intmon != 0 || ballTilted || summaryWaitActive || MunchiesOwnsGameLoop() ||
+      shoot != 0 || BIS <= 0 ||
+      !TroughTrustedPhysicalMatch() || !ShooterRouteClear(now) ||
+      (troughHasFed && now - troughFeedStartedAt < TROUGH_ARRIVAL_TIMEOUT_MS)) return false;
+
+  troughFeedSeq++;
+  if (troughFeedSeq == 0) troughFeedSeq = 1;
   lastTroughFeedReason = reason;
+  troughStockBefore = BIS;
+  troughSoleDaveBall = reason == 3 && BIS == TROUGH_BALL_COUNT - 1 &&
+                       expectedSidelaneReturns == 1;
+  troughSaveReserved = (reason == 3) || (reason != 1 && pendingBallSaves != 0);
+  troughDepartureSeen = LOW;
+  troughLaneArrivalSeen = LOW;
+  troughObservedConfirmed = LOW;
+  troughMaskSince = now;
+  fullTroughTiming = LOW;
+  troughHasFed = HIGH;
+  troughFeedStartedAt = now;
+  troughDelivery = TROUGH_PULSE;
+  shoottimer2 = now;
+  shoot = HIGH;
+  digitalWrite(ballTroughCoil, HIGH);
   return true;
 }
 
-void ObserveTroughShooter(boolean closed) {
-  if (shoot != 0 && closed == HIGH) troughFeedShooterSeen = HIGH;
-}
-
-void ConfirmTroughLaunch() {
-  // Called after the 50 ms output command, not proof of physical launch.
-  // Lane occupancy and the delivery guard still veto feeds/drain decisions.
-  if (troughFeedShooterSeen == HIGH && trustedTroughInitialized == HIGH &&
-      troughSafetyFaultLatched == LOW && BIS < TROUGH_BALL_COUNT) {
-    troughFeedBaselinePending = LOW;
-    troughArrivalArmed = HIGH;
-    ballDrainArmed = HIGH; // A confirmed physical launch also permits a fast real drain.
-    troughTrustedMatchSince = millis();
-  }
-  troughFeedShooterSeen = LOW;
-}
-
 boolean BallDrainTemporarilyBlocked() {
-  // A teljes tar nem lehet drain-bizonyitek, ha biztosan tudjuk, hogy egy
-  // golyo mashol van: eppen adagoljuk, a kilovosavban ul vagy az UFO tartja.
-  return troughSafetyFaultLatched == HIGH ||
-         troughMeasurementInhibited == HIGH || shoot != 0 || kick != 0 ||
-         SimDigitalRead(shooterLaneSwitch) == LOW || ufoshoot != 0 ||
-         ufoDetectStartedAt != 0 || ufoWheelWaiting == HIGH ||
-         MunchiesOwnsGameLoop();
+  const unsigned long now = millis();
+  return troughSafetyFaultLatched || troughDelivery != TROUGH_IDLE || shoot != 0 ||
+         (troughHasFed && now - troughFeedStartedAt < TROUGH_ARRIVAL_TIMEOUT_MS) ||
+         !ShooterRouteClear(now) || TroughUfoBusy() || MunchiesOwnsGameLoop();
+}
+
+boolean BallTroughCollected() {
+  return TroughTrustedPhysicalMatch() && BIS == TROUGH_BALL_COUNT &&
+         fullTroughTiming && millis() - fullTroughSince >= BALL_DRAIN_CONFIRM_MS &&
+         !BallDrainTemporarilyBlocked();
+}
+
+void NoteTroughSampleGap(unsigned long now) {
+  // A missed scan invalidates temporal evidence. Report persistent loss
+  // separately from an impossible rack mask or an unexplained departure.
+  if (troughFaultCode == 0) SetTroughFault(5, now);
 }
 
 void Ballhandler() {
    boolean ballSaveFeedStarted = LOW;
-   // Dave was qualified when the contact was observed. Expiry cannot revoke it.
-   if (sidelaneBallsaverSw == HIGH) {
-     sidelaneBallsaverSw = LOW;
-     if (expectedSidelaneReturns < TROUGH_BALL_COUNT) expectedSidelaneReturns++;
-     if (pendingBallSaves < TROUGH_BALL_COUNT &&
-         pendingBallSaves < BIS + BIP + expectedSidelaneReturns - TROUGH_BALL_COUNT) pendingBallSaves++;
-   }
-   Ballsave(); // Expire before any refill decision, not at the end of the frame.
+   Ballsave();
    if (summaryWaitActive == HIGH &&
        millis() - summaryWaitStartedAt >= SUMMARY_WAIT_TIMEOUT_MS) {
      summaryWaitActive = LOW;
@@ -1922,30 +1811,25 @@ void Ballhandler() {
      Serial.print(F("SUMMARY_TIMEOUT,"));
      Serial.println(summarySession);
    }
-   MIV(LOW); // Observe departure while feeding / waiting in the shooter too.
 
     /////////////////
     //// Firstball
     ////////////////
 
-    if (ballTilted == LOW && firstplay == HIGH && summaryWaitActive == LOW && shoot == 0 &&
-        BIS == 5 && TroughTrustedPhysicalMatch()) {
-      if (BIS + BIP > 5) {
-        if (!BeginTroughFeedFor(1)) return;
-        if (nextBallIsExtra == HIGH) {
-          nextBallIsExtra = LOW;
-          // Az Extra Ball fix, felismerheto inditohangja csak a tenyleges
-          // kiadaskor induljon, ne a summary kepernyo alatt.
-          wTrig.trackPlaySolo(TRK_VO_CHONG_EXTRA_BALL_A);
-        }
-        // Az elso normal golyo a klasszikus "yeah man" hangot kapja; a
-        // masodik es harmadik a kulon ball-launch A/B/C csomagbol valaszt.
-        else if (ball == 1) {
-          wTrig.trackPlayPoly(TRK_CHEECHYEAH);
-        }
-        else {
-          PlaySpeechRange(TRK_VO_CHEECH_BALL_LAUNCH_A);
-        }
+    if (firstplay && BIS == TROUGH_BALL_COUNT && BIP > 0 && BeginTroughFeedFor(1)) {
+      if (nextBallIsExtra == HIGH) {
+        nextBallIsExtra = LOW;
+        // Az Extra Ball fix, felismerheto inditohangja csak a tenyleges
+        // kiadaskor induljon, ne a summary kepernyo alatt.
+        wTrig.trackPlaySolo(TRK_VO_CHONG_EXTRA_BALL_A);
+      }
+      // Az elso normal golyo a klasszikus "yeah man" hangot kapja; a
+      // masodik es harmadik a kulon ball-launch A/B/C csomagbol valaszt.
+      else if (ball == 1) {
+        wTrig.trackPlayPoly(TRK_CHEECHYEAH);
+      }
+      else {
+        PlaySpeechRange(TRK_VO_CHEECH_BALL_LAUNCH_A);
       }
     }
 
@@ -1954,8 +1838,11 @@ void Ballhandler() {
     //// Ballsave
     ////////////////
 
-    if (ballTilted == LOW && shoot == 0 && BIP > 0) {
-      const boolean refillNeeded = pendingBallSaves != 0 ||
+    if (!firstplay && !ballTilted && BIP > 0 && TroughTrustedPhysicalMatch()) {
+      const uint8_t deficit = BallSaveDeficit();
+      if (pendingDaveSaves > deficit) pendingDaveSaves = deficit;
+      if (pendingBallSaves > deficit - pendingDaveSaves) pendingBallSaves = deficit - pendingDaveSaves;
+      const boolean refillNeeded = BallSavesPending() ||
           (BallSaveActive() && BIS + BIP > TROUGH_BALL_COUNT);
       if (!refillNeeded) maxBallSw = LOW;
       if (refillNeeded && BIS > 0) {
@@ -1967,12 +1854,9 @@ void Ballhandler() {
           }
           delayReady = millis() - maxBallSwTimer >= 1000UL;
         }
-        const uint8_t reason = (pendingBallSaves != 0 && expectedSidelaneReturns != 0)
-            ? 3 : ((BIP == 5) ? 4 : 2);
+        const uint8_t reason = pendingDaveSaves != 0 ? 3 : ((BIP == 5) ? 4 : 2);
         if (delayReady && BeginTroughFeedFor(reason)) {
-          if (pendingBallSaves != 0) pendingBallSaves--;
           maxBallSw = LOW;
-          troughExpectedSidelaneArrival = LOW;
           ballSaveFeedStarted = HIGH;
           TriggerHurryHit(HURRY_ZONE_BALLSAVE);
           if (firstplay == LOW) startmus = LOW;
@@ -1987,24 +1871,17 @@ void Ballhandler() {
     //// Nextball
     //////////////
 
-    if (!MayhemOwnsGameLifecycle() && ballsaversw == LOW && pendingBallSaves == 0 && shoot == 0 && firstplay == LOW) {
-      if (BIS == 5 && bisFiveReads >= BALL_DRAIN_CONFIRM_READS &&
-          millis() - bisFiveSince >= BALL_DRAIN_CONFIRM_MS &&
-          ballDrainArmed == HIGH && TroughTrustedPhysicalMatch() &&
-          !BallDrainTemporarilyBlocked()) {
-      // A drain elfogadasa lezarta az elozo adagolast/golyot. Az uj golyo
-      // csak egy friss, tarbol-kilepett (<5) allapot utan lehessen drain.
-      troughMeasurementInhibited = LOW;
-      ResetBallDrainQualification();
-      ResetPendingBallSaves();
-      DisableFlippers();
+    if (!MayhemOwnsGameLifecycle() && !ballsaversw && !BallSavesPending() &&
+        !firstplay && BallTroughCollected() && ballDrainArmed) {
+        ResetBallDrainQualification();
+        ResetPendingBallSaves();
+        DisableFlippers();
         wTrig.stopAllTracks();
         hurryUp = LOW;
         StopHurryUpLights();
         StopHurryUpBakedOverlay();
         maxBallSw = LOW;
-        troughExpectedSidelaneArrival = LOW;
-        BIP = 1;
+              BIP = 1;
 
         if (numofplayers == player && ball == 3 && extraball == 0) {
           Serial.println("End");
@@ -2022,7 +1899,6 @@ void Ballhandler() {
           Serial.flush();
           wTrig.trackPlaySolo(TRK_LARDASS);
         }
-        shoottimer = millis();
         shoottimer2 = millis();
 
         firstplay = HIGH;
@@ -2113,33 +1989,10 @@ void Ballhandler() {
           RestorePartyShotsForPlayer();
           SendPartyState();
         }
-      }
     }
 
-
-  ////////////////////////
-  //// Ejectball
-  ////////////////////////
-  // A tekercs MINDEN mas esetben LOW-t kap - ha a kilokes kozben barmi
-  // nullazna a shoot-ot, a tekercs korabban HIGH-ban ragadt (CoilGuard fogta meg)
-  if (shoot == 1 && millis() - shoottimer <= 50) {
-    digitalWrite(ballTroughCoil, HIGH);
-  }
-  else {
-    digitalWrite(ballTroughCoil, LOW);
-    if (shoot == 1) {
-      firstplay = LOW;
-    }
-  }
-
-
-  /////////////////////////////////////////////////
-  //// Ballkick
-  /////////////////////////////////////////////////
 
   const unsigned long shooterNow = millis();
-  const boolean shooterLaneClosed = (SimDigitalRead(shooterLaneSwitch) == LOW);
-  ObserveTroughShooter(shooterLaneClosed);
 
   // A visszagurulo golyo uj zarasa inditja az 1 mp-es varakozast. Ha a
   // kontaktus felenged, a varakozas torlodik; ures savra nem rugunk ra.
@@ -2154,7 +2007,8 @@ void Ballhandler() {
     shooterLaneClosedAt = 0;
   }
 
-  if (shooterLaneClosed && kick == 0) {
+  if (shooterLaneClosed && shooterRawClosed && SimDigitalRead(shooterLaneSwitch) == LOW &&
+      kick == 0 && troughDelivery != TROUGH_PULSE) {
     if (AutoKick == LOW && SimDigitalRead(ballShooterButton) == LOW &&
         shooterNow - shoottimer2 > 500UL) {
       kick = 1;
@@ -2191,87 +2045,10 @@ void Ballhandler() {
       }
       kick = 0;
       shoot = 0;
-      ConfirmTroughLaunch();
-      shootfail = 0;
     }
-  }
-
-  // Held-button rescue is timed, and only before ANY lane arrival for this feed.
-  // A rollback or weak kick must never trigger another trough pulse.
-  if (ballTilted == LOW && SimDigitalRead(ballShooterButton) == LOW &&
-      shoot == 1 && kick == 0 && !shooterLaneClosed &&
-      troughFeedShooterSeen == LOW && millis() - shoottimer >= 3000UL) {
-    shoottimer = millis();
-    shoottimer2 = shoottimer;
-  }
-
-  }
-///////////////////////////////////
-//// Mesure ballstack infravalue
-///////////////////////////////////
-void MIV(boolean m) {
-  Blinktimer();
-  if (troughMeasurementInhibited == HIGH) {
-    if (millis() - troughMeasurementInhibitAt < BALL_TROUGH_SETTLE_MS) {
-      // Suppress return/drain decisions during settling, but do not blind
-      // departure detection during the guard. The trough pulse ends after 50 ms.
-      if (millis() - troughMeasurementInhibitAt >= 100UL) {
-        const unsigned long sampleNow = millis();
-        SampleTroughSensors(sampleNow, HIGH);
-        UpdateTrustedTroughFromStableMask(sampleNow);
-      }
-      bisFiveReads = 0;
-      bisFiveSince = 0;
-      bisBelowFiveSince = 0;
-      return;
-    }
-    troughMeasurementInhibited = LOW;
-    // Filters were reset at the feed and now contain its departure evidence.
-  }
-  // Sample on every gameplay pass. The old one-second on/off gate left
-  // an accepted full-trough mask live throughout an entire blind second.
-  {
-    const unsigned long now = millis();
-    SampleTroughSensors(now, HIGH);
-    UpdateTrustedTroughFromStableMask(now);
-
-    // A drain-minositeshez a fizikai kepnek is stabilan, ervenyesen EGYEZNIE
-    // kell a trusted szammal. Egy tartos 900-as fals jel tehat nemcsak BIS-t
-    // nem csokkent, de a korabbi full-tar idozitest sem hagyja tovabbfutni.
-    const boolean trustedPhysicalMatch = TroughTrustedPhysicalMatch();
-    if (!trustedPhysicalMatch) {
-      bisFiveReads = 0;
-      bisFiveSince = 0;
-      bisBelowFiveSince = 0;
-      return;
-    }
-
-    // Drain csak akkor letezhet, ha elotte legalabb 250 ms-ig valoban volt
-    // golyo a palyan (tar < 5). UFO-, shooter-lane- vagy aktiv adagolasi
-    // allapot alatt az 5-os mintat zajnak tekintjuk. A 400 ms-os stabil ido
-    // mar a valos infrak lassu atmenetet is elviseli.
-    if (BIS < TROUGH_BALL_COUNT) {
-      if (bisBelowFiveSince == 0) bisBelowFiveSince = now;
-      if (now - bisBelowFiveSince >= BALL_DRAIN_ARM_MS) ballDrainArmed = HIGH;
-      bisFiveReads = 0;
-      bisFiveSince = 0;
-    }
-    else {
-      bisBelowFiveSince = 0;
-      if (!BallDrainTemporarilyBlocked()) {
-        if (bisFiveReads == 0) bisFiveSince = now;
-        if (bisFiveReads < 255) bisFiveReads++;
-      }
-      else {
-        bisFiveReads = 0;
-        bisFiveSince = 0;
-      }
-    }
-        
   }
 
 }
-
 
 /////////////////////////////////////////////////
 //// Ballsaver
@@ -2305,7 +2082,7 @@ void Ballsave() {
 void Multiball() {
   // BIS >= 4: ha ket golyo egy mintaveteli ablakban (1s) folyik le, a BIS 3-rol
   // egybol 5-re ugrik es a == 4 sosem teljesulne -> a multiball beragadna!
-  if (multiball != 0 && ballsaversw == LOW && pendingBallSaves == 0 && BIS >= 4 &&
+  if (multiball != 0 && ballsaversw == LOW && !BallSavesPending() && BIS >= 4 &&
       TroughTrustedPhysicalMatch() && !BallDrainTemporarilyBlocked()) {
     if (multiball == 1) {
       wTrig.trackPause(TRK_MUS_STRAWBERRY2);
@@ -2359,24 +2136,12 @@ void Multiball() {
 /////////////////////////////////////////////////
 /////////////////////////////////////////////////
 void Blinktimer() {
-  unsigned long BallcurrentMillis = millis();
   unsigned long currentMillis = millis();
   unsigned long blinkycurrentMillis = millis();
   unsigned long cigarcurrentMillis = millis();
   unsigned long effectcurrentMillis = millis();
   unsigned long hurryUpcurrentMillis = millis();
 
-  if (BallcurrentMillis - BallpreviousMillis >= 1000) {
-    // save the last time you blinked the LED
-    BallpreviousMillis = BallcurrentMillis;
-
-    // if the LED is off turn it on and vice-versa:
-    if (BallReadState == LOW) {
-      BallReadState = HIGH;
-    } else {
-      BallReadState = LOW;
-    }
-  }
   if (currentMillis - previousMillis >= interval) {
     // save the last time you blinked the LED
     previousMillis = currentMillis;
@@ -2668,7 +2433,6 @@ void ResetAbortedGameplayState() {
   extraBallLit = LOW;
   coopTeamExtraBallAwarded = LOW;
   ballsaversw = LOW;
-  sidelaneBallsaverSw = LOW;
   ballsavetimer = 0;
   hurryUp = LOW;
   hurryUpTimer = 0;
@@ -2729,10 +2493,6 @@ void ResetAbortedGameplayState() {
   ballTilted = LOW;
   Inittable = LOW;
   shoot = LOW;
-  shootfail = 0;
-  shootfailchk = LOW;
-  troughMeasurementInhibited = LOW;
-  troughExpectedSidelaneArrival = LOW;
   maxBallSw = LOW;
   ResetBallDrainQualification();
   kick = LOW;
@@ -2746,13 +2506,12 @@ void ResetAbortedGameplayState() {
 }
 
 void BeginServiceAbort() {
-  const unsigned long now = millis();
   serviceGameArmed = LOW;
   serviceGameStartCount = 0;
   serviceAbortActive = HIGH;
-  serviceAbortUfoPulse = HIGH;
+  serviceAbortUfoTried = LOW;
   serviceAbortShooterPulse = LOW;
-  serviceAbortUfoAt = now;
+  serviceAbortShooterTried = LOW;
   serviceAbortShooterAt = 0;
   serviceAbortFullSince = 0;
 
@@ -2760,8 +2519,8 @@ void BeginServiceAbort() {
   // ebben a frame-ben menu-re valt, nem var a drainre.
   AbortMunchiesForService();
   ResetAbortedGameplayState();
-  // Preserve the fault until the explicit service drain observes a full rack.
-  troughTrustedMatchSince = 0;
+  // Keep the delivery open while service collects the ball already issued.
+  if (troughDelivery == TROUGH_PULSE) troughDelivery = TROUGH_IN_TRANSIT;
   wTrig.stopAllTracks();
   DisableGameplayCoilsForService();
   intmon = 4;
@@ -2771,32 +2530,30 @@ void BeginServiceAbort() {
 void ServiceAbortUpdate() {
   if (!serviceAbortActive) return;
   const unsigned long now = millis();
-  DisableGameplayCoilsForService();
 
-  // A VUK-ban vagy a kilovosavban parkolo golyo ne maradjon a gepben a
-  // szerviz alatt. Mindket tekercs legfeljebb egy 50 ms-os impulzust kap.
-  if (serviceAbortUfoPulse) {
-    digitalWrite(ufoCoil, HIGH);
-    if (now - serviceAbortUfoAt >= 50UL) {
-      digitalWrite(ufoCoil, LOW);
-      serviceAbortUfoPulse = LOW;
-      serviceAbortShooterAt = now + 100UL;
-    }
+  // Keep collecting even if a ball reaches the VUK or lane after menu entry.
+  UpdateUfoCoilPulse();
+  if (ufoCoilPulseActive) return;
+  if (!serviceAbortShooterPulse && TroughSampleFresh(now) &&
+      sensorLogRaw[5] < analogThreshold[5] &&
+      (!serviceAbortUfoTried || now - ufoCoilPulseStartedAt >= UFO_EJECT_REARM_MS)) {
+    serviceAbortUfoTried = HIGH;
+    StartUfoCoilPulse();
     return;
   }
-  if (!serviceAbortShooterPulse && serviceAbortShooterAt != 0 &&
-      now >= serviceAbortShooterAt && SimDigitalRead(shooterLaneSwitch) == LOW) {
+  if (!serviceAbortShooterPulse && shooterLaneClosed && shooterRawClosed &&
+      SimDigitalRead(shooterLaneSwitch) == LOW &&
+      (!serviceAbortShooterTried || now - serviceAbortShooterAt >= SHOOTER_LANE_REKICK_MS)) {
     serviceAbortShooterPulse = HIGH;
+    serviceAbortShooterTried = HIGH;
     serviceAbortShooterAt = now;
     digitalWrite(shooterlaneCoil, HIGH);
     return;
   }
   if (serviceAbortShooterPulse) {
-    digitalWrite(shooterlaneCoil, HIGH);
     if (now - serviceAbortShooterAt >= 50UL) {
       digitalWrite(shooterlaneCoil, LOW);
       serviceAbortShooterPulse = LOW;
-      serviceAbortShooterAt = 0;
     }
     return;
   }
@@ -2804,13 +2561,9 @@ void ServiceAbortUpdate() {
   // A tar szenzorait szervizben is olvassuk. Ha mind az ot golyo stabilan
   // visszaert, a jatek mar attract-kesz, de az intmon=4 marad: igy a GUI
   // menuje es a negy fizikai gomb tovabbra is hasznalhato a kilepesig.
-  MIV(HIGH);
-  if (troughObservedValid == HIGH && troughObservedConfirmed == HIGH &&
-      troughObservedCount == TROUGH_BALL_COUNT && TroughSensorsSettled(millis()) &&
-      troughMeasurementInhibited == LOW && shoot == 0 && kick == 0 &&
-      SimDigitalRead(shooterLaneSwitch) == HIGH) {
+  if (TroughFullAndClear(now)) {
     if (serviceAbortFullSince == 0) serviceAbortFullSince = now;
-    if (now - serviceAbortFullSince >= 500UL) {
+    if (now - serviceAbortFullSince >= TROUGH_SETTLE_MS) {
       if (!RecoverTroughAfterService()) return;
       serviceAbortActive = LOW;
       BIP = 1;
@@ -3028,23 +2781,6 @@ void intmMode() {
       return;
     }
       
-      /*
-      miv1 = SimAnalogRead(a1);
-      miv2 = SimAnalogRead(a3);
-      miv3 = SimAnalogRead(a4);
-      miv4 = SimAnalogRead(a5);
-      miv5 = SimAnalogRead(a6);
-      Serial.println(miv1);
-      Serial.println(miv2);
-      Serial.println(miv3);
-      Serial.println(miv4);
-      Serial.println(miv5);
-      Serial.println(SimAnalogRead(a7));
-      Serial.println(SimAnalogRead(a2));
-      
-      Serial.println("----");
-      delay(700);
-      */
 
     if(millis()>heysoundtimer + 10000){
       heysoundcounter ++;
@@ -3218,11 +2954,6 @@ void intmMode() {
       SendPartyState();
       weedmetersend();
       feny[0] = 960;
-      miv1 = SimAnalogRead(a1);
-      miv2 = SimAnalogRead(a3);
-      miv3 = SimAnalogRead(a4);
-      miv4 = SimAnalogRead(a5);
-      miv5 = SimAnalogRead(a6);
       cheechCollectives[0] = 0;
       chongCollectives[0] = 0;
       cheechCollectives[1] = 0;
@@ -3344,7 +3075,6 @@ void intmMode() {
 
 void inittable() {
   if (Inittable == HIGH) {
-    troughMeasurementInhibited = LOW;
     ResetBallDrainQualification();
     ResetTiltWarningsForBall();
     cncswitch1 = 0;
@@ -4914,15 +4644,28 @@ void GiftRunlight() {
 /////////////////////////////////////////////////
 /////////////////////////////////////////////////
 
+void ObserveDaveOutlane(boolean closed, boolean* wasClosed, unsigned long* lastClosedAt, unsigned long now) {
+  if (closed) {
+    if (!*wasClosed) QueueDaveSave(now);
+    *wasClosed = HIGH;
+    *lastClosedAt = now;
+  } else if (now - *lastClosedAt >= SHOOTER_SWITCH_DEBOUNCE_MS) {
+    *wasClosed = LOW;
+  }
+}
+
 void Dave_switch() {
-  if (SimDigitalRead(daveLaneSwitchD) == LOW && sltimesw == LOW) {
+  const unsigned long now = millis();
+  const boolean dClosed = SimDigitalRead(daveLaneSwitchD) == LOW;
+  const boolean eClosed = SimDigitalRead(daveLaneSwitchE) == LOW;
+  ObserveDaveOutlane(dClosed, &daveOutlaneDClosed, &daveOutlaneDLastClosedAt, now);
+  ObserveDaveOutlane(eClosed, &daveOutlaneEClosed, &daveOutlaneELastClosedAt, now);
+
+  if (dClosed && sltimesw == LOW) {
     wTrig.trackPlayPoly(TRK_DAVE);
     davearr[1] = 1;
     sltimesw = HIGH;
     sltimer = millis();
-    if (BallSaveActive()) {
-        sidelaneBallsaverSw = HIGH;
-    }
   }
   if (SimDigitalRead(daveLaneSwitchA) == LOW && sltimesw == LOW) {
     wTrig.trackPlayPoly(TRK_DAVE);
@@ -4936,14 +4679,11 @@ void Dave_switch() {
     sltimesw = HIGH;
     sltimer = millis();
   }
-  if (SimDigitalRead(daveLaneSwitchE) == LOW && sltimesw == LOW) {
+  if (eClosed && sltimesw == LOW) {
     wTrig.trackPlayPoly(TRK_DAVE);
     davearr[4] = 1;
     sltimesw = HIGH;
     sltimer = millis();
-    if (BallSaveActive()) {
-        sidelaneBallsaverSw = HIGH;
-    }
   }
 
   if (millis() - 1000 > sltimer) {
@@ -6798,7 +6538,7 @@ void UpdateTiltCollection() {
   RunLightEffect();
   UpdateUfoCoilPulse();
   const unsigned long now = millis();
-  const int sensor = AnalogSensorReadStable(PIN_A5);
+  const int sensor = sensorLogRaw[5];
   if (sensor < analogThreshold[5]) {
     if (ufoCoilPulseActive == LOW &&
         now - ufoCoilPulseStartedAt >= UFO_EJECT_REARM_MS) StartUfoCoilPulse();

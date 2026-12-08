@@ -36,9 +36,7 @@ boolean MayhemOwnsGameLifecycle() {
 }
 
 boolean MayhemTroughStable() {
-  return shoot == 0 && BIS == 5 &&
-         bisFiveReads >= BALL_DRAIN_CONFIRM_READS &&
-         millis() - bisFiveSince >= BALL_DRAIN_CONFIRM_MS;
+  return BallTroughCollected();
 }
 
 uint8_t MayhemRequiredJackpots() {
@@ -143,9 +141,7 @@ void StopMayhemMultiball() {
   BrdgHighActive = LOW;
   BIP = 0; // no refill while returning balls
   ballsaversw = LOW;
-  sidelaneBallsaverSw = LOW;
   maxBallSw = LOW;
-  troughExpectedSidelaneArrival = LOW;
 }
 
 void BeginMayhemPlayer() {
@@ -167,7 +163,6 @@ void BeginMayhemPlayer() {
 void StartMayhemChallenge() {
   player = 1;
   shoot = 0;
-  MIV(LOW);
   BeginMayhemPlayer();
 }
 
@@ -185,7 +180,6 @@ void StartMayhemStage() {
   BIP = mayhemStage + 2; // 2 -> 3 -> 4 -> 5
   highLoopArmT = 0; // shots during the intro cannot arm the next stage
   maxBallSw = LOW;
-  troughExpectedSidelaneArrival = LOW;
   mayhemState = MAYHEM_STAGE;
   mayhemStateStartedAt = millis();
   firstplay = LOW;
@@ -285,12 +279,11 @@ void MayhemUpdate() {
     ballsavetimer = now;
   }
   else {
-    ballsaversw = sidelaneBallsaverSw = maxBallSw = LOW;
+    ballsaversw = maxBallSw = LOW;
     BIP = 0;
   }
 
   if (mayhemState == MAYHEM_WAIT_TROUGH) {
-    MIV(LOW);
     if (MayhemTroughStable()) {
       mayhemState = MAYHEM_READY;
       mayhemStateStartedAt = now;
@@ -328,7 +321,6 @@ void MayhemUpdate() {
   }
 
   if (mayhemState == MAYHEM_SETTLE) {
-    MIV(LOW);
     if (!MayhemTroughStable()) return;
     FinishMayhemPlayer(); // timeout ends the attempt, not a free next stage
   }

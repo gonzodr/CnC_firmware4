@@ -16,17 +16,17 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = [
-    'ResetBallDrainQualification', 'ResetTroughSensorFilters',
-    'ResetTrustedTroughForNewGame', 'FilterTroughPresence', 'DecodeTroughStableMask',
-    'SampleTroughSensors', 'SetTroughFault', 'ClearTroughFault',
-    'SendTroughSafetyState', 'LatchTroughSafetyFault', 'ServiceTroughSafety',
-    'RecoverTroughAfterService', 'ReconcileTrustedTrough', 'TroughSensorsSettled',
-    'TroughTrustedPhysicalMatch', 'UpdateTrustedTroughFromStableMask',
-    'BeginTroughFeed', 'BeginTroughFeedFor', 'ObserveTroughShooter',
-    'ConfirmTroughLaunch', 'BallDrainTemporarilyBlocked', 'MIV',
+    'ResetBallDrainQualification', 'ResetTroughSensorFilters', 'ResetTrustedTroughForNewGame',
+    'SampleTroughSensors', 'ObserveTroughShooter', 'TroughSampleFresh', 'ShooterRouteClear',
+    'TroughUfoBusy', 'SetTroughFault', 'ClearTroughFault', 'SendTroughSafetyState',
+    'LatchTroughSafetyFault', 'ServiceTroughSafety', 'TroughFullAndClear',
+    'RecoverTroughAfterService', 'ServiceAbortUpdate', 'TroughTrustedPhysicalMatch', 'ReconcileTrustedTrough',
+    'UpdateBallTrough', 'NoteTroughSampleGap', 'BallTroughCollected',
+    'BeginTroughFeedFor', 'BallDrainTemporarilyBlocked', 'ObserveDaveOutlane',
     'Ballhandler', 'Ballsave', 'Multiball', 'Tilt', 'StartBallSave',
-    'NormalBallSaveDurationMs', 'StartNormalBallSave',
-    'BallSaveActive', 'ResetPendingBallSaves', 'RecordTroughReturns',
+    'NormalBallSaveDurationMs', 'StartNormalBallSave', 'BallSaveActiveAt',
+    'BallSaveActive', 'ResetPendingBallSaves', 'ConsumeDaveReturn', 'ExpireDaveReturns',
+    'BallSaveDeficit', 'QueueDaveSave', 'RecordTroughReturns', 'BallSavesPending',
     'UpdateTiltCollection', 'StartUfoCoilPulse', 'UpdateUfoCoilPulse', 'StopUfoCoilPulse',
 ]
 
@@ -43,57 +43,47 @@ def function(source, name):
     return source[match.start():end]
 
 
-def generate(source):
-    declarations = source[source.index('const uint8_t BALL_DRAIN_CONFIRM_READS'):
+def generate(source, runtime=None):
+    declarations = source[source.index('const uint8_t TROUGH_BALL_COUNT'):
                           source.index('// Kapcsolhato, gepjatek kozben is futo CSV-szeru diagnosztika.')]
     functions = [function(source, name) for name in NAMES]
     functions.append(function((ROOT / 'i_mayhem_mode.ino').read_text(encoding='utf-8'), 'MayhemTroughStable'))
     injected = declarations + '\n' + '\n'.join(f.split('{', 1)[0].strip() + ';' for f in functions)
     injected += '\n' + '\n'.join(functions)
-    return '#include "' + (ROOT / 'ufo_eject_guard.h').as_posix() + '"\n' + (ROOT / 'test/ballstack_model_runtime.cpp').read_text(encoding='utf-8').replace(
+    if runtime is None:
+        runtime = (ROOT / 'test/ballstack_model_runtime.cpp').read_text(encoding='utf-8')
+    return '#include "' + (ROOT / 'ufo_eject_guard.h').as_posix() + '"\n' + runtime.replace(
         '// ACTUAL_FIRMWARE_FUNCTIONS', injected)
 
 
 # Each replacement has to match exactly once. These are plausible programming
 # mistakes, not simulated hardware failures. No score is claimed for equivalents.
 MUTATIONS = [
-    ('allow_parallel_feed', 'shoot != 0 || trustedTroughInitialized == LOW || BIS <= 0',
-     'trustedTroughInitialized == LOW || BIS <= 0'),
-    ('ignore_occupied_lane', 'if (troughMeasurementInhibited == HIGH || kick != 0 ||\n      SimDigitalRead(shooterLaneSwitch) == LOW) return false;',
-     'if (troughMeasurementInhibited == HIGH || kick != 0) return false;'),
-    ('omit_feed_accounting', '  BIS--;', '  /* BIS--; */'),
-    ('double_feed_accounting', '  BIS--;', '  BIS -= 2;'),
-    ('ignore_return', '    BIS = observed; // egy mintaveteli', '    BIS = BIS; // egy mintaveteli'),
-    ('one_return_per_epoch', '    BIS = observed; // egy mintaveteli',
-     '    BIS = observed; troughArrivalArmed = LOW; // egy mintaveteli'),
-    ('lose_multi_return', '    BIS = observed; // egy mintaveteli', '    BIS++; // egy mintaveteli'),
-    ('require_exact_four', 'pendingBallSaves == 0 && BIS >= 4 &&', 'pendingBallSaves == 0 && BIS == 4 &&'),
-    ('multiball_ends_early', 'pendingBallSaves == 0 && BIS >= 4 &&', 'pendingBallSaves == 0 && BIS >= 3 &&'),
-    ('save_never_refills', 'const boolean refillNeeded = pendingBallSaves != 0 ||\n          (BallSaveActive() && BIS + BIP > TROUGH_BALL_COUNT);',
-     'const boolean refillNeeded = false;'),
-    ('ignore_summary_gate', 'firstplay == HIGH && summaryWaitActive == LOW && shoot == 0',
-     'firstplay == HIGH && shoot == 0'),
-    ('never_release_feed', '      shoot = 0;\n      ConfirmTroughLaunch();',
-     '      shoot = 1;\n      ConfirmTroughLaunch();'),
+    ('omit_mask_reset',
+     'if (!continuous || troughStableMask != previousMask || troughKnownMask != previousKnown)',
+     'if (!continuous)'),
+    ('confirm_at_pulse_end',
+     'troughDelivery = TROUGH_IN_TRANSIT;\n    firstplay = LOW;',
+     'troughDelivery = TROUGH_IDLE;\n    firstplay = LOW;'),
+    ('zero_net_loses_return', 'observed + 1 - troughStockBefore', 'observed - troughStockBefore'),
+    ('ignore_lane_witness', 'if (!troughLaneArrivalSeen ||', 'if (false ||'),
+    ('ignore_source_witness',
+     '!(troughDepartureSeen || troughStockBefore == TROUGH_BALL_COUNT || troughSoleDaveBall) ||',
+     'false ||'),
+    ('double_pay_dave', 'while (returned != 0 && expectedSidelaneReturns != 0)', 'while (false)'),
+    ('require_exact_four', '!BallSavesPending() && BIS >= 4', '!BallSavesPending() && BIS == 4'),
+    ('multiball_ends_early', '!BallSavesPending() && BIS >= 4', '!BallSavesPending() && BIS >= 3'),
+    ('ignore_summary_gate', 'intmon != 0 || ballTilted || summaryWaitActive || MunchiesOwnsGameLoop()',
+     'intmon != 0 || ballTilted || MunchiesOwnsGameLoop()'),
     ('never_rekick', 'else if (AutoKick == HIGH &&', 'else if (false &&'),
-    ('forget_launch_witness', 'if (shoot != 0 && closed == HIGH) troughFeedShooterSeen = HIGH;',
-     'if (false) troughFeedShooterSeen = HIGH;'),
-    ('premature_last_ball', 'delayReady = millis() - maxBallSwTimer >= 1000UL;', 'delayReady = millis() - maxBallSwTimer <= 1000UL;'),
-    ('forget_last_ball', 'if (delayReady && BeginTroughFeedFor(reason))', 'if (delayReady && BIP != 5 && BeginTroughFeedFor(reason))'),
-    ('never_match_dave_returns', 'while (returned != 0 && expectedSidelaneReturns != 0)', 'while (false)'),
-    ('save_never_expires', 'millis() - ballsavetimer < ballsavetime', 'true'),
-    ('end_while_save_active', '!MayhemOwnsGameLifecycle() && ballsaversw == LOW && pendingBallSaves == 0 && shoot == 0 && firstplay == LOW',
-     '!MayhemOwnsGameLifecycle() && pendingBallSaves == 0 && shoot == 0 && firstplay == LOW'),
-    ('remove_drain_confirmation', 'millis() - bisFiveSince >= BALL_DRAIN_CONFIRM_MS &&', 'true &&'),
-    ('short_delivery_guard', 'BALL_TROUGH_SETTLE_MS = 2000UL', 'BALL_TROUGH_SETTLE_MS = 1200UL'),
-    ('forget_paid_save', '    // Accepted saves are scoped to this ball; only completion/abort clears them.',
-     '    ResetPendingBallSaves();'),
-    ('never_spend_save_credit', 'if (pendingBallSaves != 0) pendingBallSaves--;', 'if (false) pendingBallSaves--;'),
-    ('cycle_counted_rescue', 'shoot == 1 && kick == 0 && !shooterLaneClosed &&\n      troughFeedShooterSeen == LOW && millis() - shoottimer >= 3000UL',
-     'shoot == 1 && kick == 0 && ++shootfail > 300'),
+    ('forget_last_ball', 'if (delayReady && BeginTroughFeedFor(reason))',
+     'if (delayReady && BIP != 5 && BeginTroughFeedFor(reason))'),
+    ('save_never_expires', 'ballTilted == LOW && now - ballsavetimer < ballsavetime;', 'ballTilted == LOW;'),
+    ('lose_earned_saves', '// Accepted saves are scoped to this ball; only completion/abort clears them.',
+     'ResetPendingBallSaves();'),
+    ('repeat_ball_end', '!firstplay && BallTroughCollected() && ballDrainArmed',
+     'BallTroughCollected()'),
     ('rollover_kick_bug', 'millis() - kicktimer >= 50UL', 'millis() - 50 > kicktimer'),
-    ('late_save_expiry', '   Ballsave(); // Expire before any refill decision, not at the end of the frame.',
-     '   /* expiry postponed to the end of the frame */'),
     ('no_tilt_ufo_release', 'now - ufoCoilPulseStartedAt >= UFO_EJECT_REARM_MS) StartUfoCoilPulse();',
      'false) StartUfoCoilPulse();'),
     ('no_tilt_auto_launch', '        AutoKick = HIGH;\n        AbortMunchiesForService();',
@@ -145,6 +135,10 @@ def run():
                 if line.startswith(('RESULT ', 'CELL ')):
                     entry = json.loads(line.split(' ', 1)[1])
                     cases[entry['name']] = entry
+            if label == 'baseline':
+                for summary in result.stdout.splitlines():
+                    if summary.startswith(('MATRIX ', 'RANDOM ')):
+                        print(summary, flush=True)
             if not cases:
                 raise RuntimeError(f'No cases: {label}')
             return cases

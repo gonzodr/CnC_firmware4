@@ -9,9 +9,8 @@ Visual Studio 2022 Community vagy GCC/Clang szükséges. A 32 bites `millis()`
 átfordulási esetek akkor futnak, ha a natív `unsigned long` is 32 bites
 (Windows/MSVC); a többi eset ettől függetlenül fut.
 
-Ez elemző tesztpad: a jelenlegi firmware ismert eltéréseit is kimutatja,
-ezért sikertelen alapesetnél **1** a kilépési kód. A programhiba vagy
-fordítási hiba külön eredmény, nem sikeresen észlelt mutáns.
+Sikertelen ellenőrzésnél a kilépési kód **1**. A fordítási és futási hibák
+külön eredményt kapnak a mutációs jelentésben.
 
 A futtató a valódi, módosítatlan `Ballhandler`, `Ballsave`, `Multiball`,
 `Tilt`, kiadási és tárérzékelési függvényeket fordítja be. A tár,
@@ -27,7 +26,12 @@ Lefedés:
 - Gyenge kilövés, visszagurulás, kiadás közbeni visszatérés, UFO-tartás,
   minigame alatti visszatérés és folytatás, Mayhem életciklus-tulajdonlás.
 - Nyomva tartott kilövőgomb, lassú adagolás és visszagurulás együtt,
-  mentési időhatár, tiltelt begyűjtés és időszámláló-átfordulás.
+  mentési időhatár, tiltelt begyűjtés, szerviz alatt késve sávba érő
+  golyó és időszámláló-átfordulás.
+- Optóról optóra gurulás, azonos darabszámú köztes maszkok, igazolható
+  nulla nettó változás és azonos készlet elfedett távozási jellel.
+- D/E ballsave hitelbe. A próba az első impulzust még a DAVE-golyó
+  visszaérkezése előtt elvárja, és a visszatérés után is ellenőrzi a darabszámot.
 - Mind a 102 megengedett fizikai helyeloszlásból induló 2244 kombináció:
   célgolyószám 1–5, mentés be/ki, illetve külön begyűjtési cél;
   két ütemezési/adagolási profil. Ezek tudatosan előállított kezdeti
@@ -51,11 +55,17 @@ védelem alatt már jelzett DAVE-mentés nem veszhet el átmeneti tiltás vagy
 későbbi lejárat miatt. A középső drain elvesztési időpontját a firmware
 önmagában nem ismeri; abból nem készítünk megfigyelhetetlen követelményt.
 
-A 28 mutáció csak ideiglenes forrásmásolatot módosít. Mutáns csak akkor
-„killed”, ha legalább egy **eredetileg sikeres** ellenőrzés elbukik vele;
-a már ismert hibák nem növelik a mutációs eredményt. A túlélő mutáns
-jelenthet redundáns feltételt vagy hiányzó megkülönböztető tesztet;
-önmagában egyik sem bizonyított. A túlélők névsora is a jelentés része.
+A mutációk ideiglenes forrásmásolaton futnak. A készletablak, az impulzus
+vége, az SW13-visszaigazolás, a nulla nettó változás, a dupla DAVE-mentés
+és a dupla labdavég szándékosan hibás változatai is futnak. Egy mutáns
+akkor észlelt, ha korábban sikeres ellenőrzést buktat el.
+
+A mátrix és a véletlen tesztmenetek külön számlálják az előre modellezett
+kétértelmű helyzeteket. Ezekben az egyik visszatérés elfedheti a távozási
+jelet, vagy két egymást váltó golyó között nem látszik az SW13 nyitása.
+A teszt ilyenkor megköveteli a második tárimpulzus és a labdavég tiltását,
+majd a friss teljes tárral végzett szervizes helyreállítást. Az előfordulási
+számok a tesztprofilra vonatkoznak.
 
 Kimenet: `logs/ballstack-model/report.json`, külön alapeset- és mutánsnaplók,
 az első hibás eseménysor és a reprodukáláshoz szükséges mag/kezdeti állapot.
@@ -69,39 +79,38 @@ tesztpadi Mega SIM-demója ugyanazt a soros eseménysort kell adja, mint a
 `golden_demo.events.txt` referencia. Ha a diff üres, a refaktor
 bizonyítottan megőrizte a viselkedést.
 
-## Ballstack javítás: mentési igények és begyűjtés
+## Közös tármegfigyelés és kiadás
 
-A DAVE-esemény és a minősített tár-visszatérés megszerzett mentési igényt
-hozhat létre. A közös kiadási ág sikeres induláskor költ el egy igényt;
-a mentési idő lejárata csak az új jogosultságokat tiltja. A külön
-`expectedSidelaneReturns` számláló párosítja az előre kért DAVE-cseréhez
-később beérkező golyót, így ugyanaz a veszteség nem kap két cserét.
-Az igények új labdánál, új játéknál, tilt, szerviz és Mayhem-begyűjtés
-kezdetén törlődnek. Az időzítő nulláról indulásának korábbi inaktív
-jelentése változatlan.
+A főciklus a módkezelés előtt olvassa A0–A5-öt és SW13-at. A0–A4 optónként
+megtartja a 7 mintás mediánt és az EEPROM-küszöb körüli 12-es hiszterézist.
+A teljes maszknak 500 ms-ig változatlannak és A0-tól összefüggőnek kell
+lennie. A pásztázások között legfeljebb 30 ms telhet el. A mérés kezdetén
+a hiszterézissávba eső optó ismeretlen, és egy optóél az egész ablakot
+újrakezdi. A 100 ms-os szenzornapló a pásztázás tárolt A0–A5 értékeit küldi.
 
-A tár visszatéréseinek könyvelése a kilövősáv/UFO átmeneti tiltása alatt
-is folytatódik, ha már van igazolt kiadási alapállapot. A tiltás továbbra
-is megakadályozza a téves labdavéget. Az általános utánpótlás mindig
-figyelembe veszi a célgolyószámot; egy teljes tár nem jelent öt mentési
-igényt egygolyós játékban.
+A közös kiadási kapu egy igényt foglal le, és egy 50 ms-os tárimpulzust
+indít. A készlet a bizonyított átadás és a frissen rendezett kép együttes
+feldolgozásakor frissül. Az SW13 külön 25 ms-os szűrést kap. A távozást
+alátámaszthatja a legalább 60 ms-ig megfigyelt, egy golyóval kisebb
+összefüggő köztes maszk. A köztes megfigyelés az átadás bizonyítéka, a
+készletközléshez megmarad az 500 ms. Teljes induló tárnál, illetve egyetlen
+kint lévő, már DAVE-en jelzett golyónál az új SW13-zárás önállóan is
+hozzárendelhető a kiadáshoz. A következő impulzushoz az SW13-nak üresnek
+kell maradnia 500 ms-ig, és az előző tárimpulzus kezdete óta 2 s-nak kell
+eltelnie. A kiadási időhatár után bizonyíték nélküli átadás hibát reteszel.
 
-A kiadások közötti mechanikai védelmi idő 2 s (korábban 1,2 s); ez a
-1,9 s-os lassú adagolás és visszagurulás együttes tesztesetét is lefedi.
-Ez véges mechanikai feltételezés, nem tetszőleges ideig a pályán kívül
-rekedt golyó felismerése. Az első kiadás nem kap 2 s-os késleltetést;
-a következő kiadás és a drain várja meg ezt az időt. A kézi újrapróbálás
-legalább 3 s elteltével, csak olyan kiadáshoz adhat új impulzust, amelynél
-még egyáltalán nem láttunk kilövősáv-kontaktust. Egy foglalt sáv és egy
-gyenge kilövés nem indít új tárimpulzust.
+A D/E-kontaktus aktív védelem alatt azonnal csereigényt ad. Szabad útnál
+a csere már a kifutó golyó visszaérkezése előtt elindul. A következő
+minősített visszatérés elhasználja a hozzá tartozó DAVE-jelzést. Egy
+párosítatlan jelzés 8 s után naplóbejegyzéssel lejár. Az általános
+ballsave a megerősített visszatéréskor ad igényt a célhiányig. A védelem
+lejárta a korábban megszerzett, még elbírálható cserét megőrzi.
 
-Tiltkor a főciklus a már kiadott golyókat gyűjti: új tárkiadás nincs,
-a kilövősáv automatikusan ürül, az UFO 50 ms-os impulzusokkal, legalább
-3 s-os újrapróbálási szünettel enged el. A karok azonnal lekapcsolnak.
-A normál körvégi bónuszkezelés, illetve a Mayhem saját játékosváltása
-marad az életciklus tulajdonosa. A kilövőimpulzus eltelt időt használ,
-így `millis()`-átfordulás és cikluskihagyás együtt sem hagyja benn a
-kilövés állapotát.
+Tilt és szerviz alatt a már úton lévő golyót tovább figyeljük. A szerviz
+a késve SW13-ra érő golyót is ki tudja lökni, és foglalt VUK-ot a közös
+védett impulzussal ürít. A teljes tár, az üres sáv és az üres VUK után a
+szerviz visszaállíthatja a könyvelést. A normál labdavég és a Mayhem
+ugyanazt a teljes tárra vonatkozó, friss megfigyelést használja.
 
 ## Flipperkarok játékállapot szerinti tiltása
 
@@ -279,70 +288,24 @@ then `/tmp/switch-log-test` (Windows/MSVC: `cl /EHsc test/switch_log_test.cpp`).
 It covers the initial snapshot, physical pin IDs, both transition edges,
 minimum scan interval, idle traffic and stop/restart behavior.
 
-## Fresh trough evidence for drain and multiball end
+## Célzott tárregresszió és hibajelzés
 
-### Latched accounting safety and post-feed baseline
+A **py -3.12 -B test/run_trough_runtime.py** futtatja a firmware megfigyelő-
+és könyvelési függvényeit. Ellenőrzi a hiszterézissávból indulást, az A4
+tüskét, a lyukas és azonos darabszámú maszkokat, a mintakimaradást, a
+3 → 5 visszatérést, a régi ADC-nyomot, a hibareteszt és a DAVE-kontaktus
+pergését.
 
-Every trough feed requires a fresh physical/trusted match. Feeding
-sets `feed_baseline_pending`. Departure is observed during feeding too,
-including while the ball waits on the closed shooter switch. Once the
-trough pulse is over, a confirmed matching lower count can establish the
-baseline even inside the 2000 ms return/drain inhibition window. Filtering
-is retained when that window ends instead of erasing departure evidence.
+A meglévő **TROUGH_SAFETY,FAULT** üzenetben a 2-es kód kiadás nélküli
+tartós készletcsökkenést, a 4-es bizonytalan kiadást jelez. A
+szenzornaplóban az 1-es kód tartós lyukas maszk, az 5-ös mintavételi rés.
+A meglévő GUI-feloldás **TROUGH_SAFETY,OK**. A CSV oszlopsorrendje marad.
+A bitsor 0. bitje használhatatlan tárképet vagy folyamatban lévő kiadást,
+a 9. bitje a lezáratlan kiadást jelzi.
 
-When a very fast return or overlapping Dave save hides the intermediate
-count, the current feed's actual shooter-switch detection followed by a
-completed physical kick also confirms departure. This witness is reset
-for each feed and consumed once; a re-kick cannot invent a new feed.
-Missing an intermediate sample only waits for evidence (diagnostic 3),
-not a permanent fault 4. Multiball may return several balls in one window.
-
-A confirmed physical count below the trusted count latches fault 2.
-All feed paths, normal drain, multiball end and summary release decisions
-are then blocked; later full-rack readings and shooter kicks cannot clear
-that real inventory contradiction. The previous missing-baseline latch
-blocked valid ball-save and multiball and has been removed. Physical sensor repair is still needed:
-an initially healthy sensor that lies long enough can still cause the
-first bad decision; the latch contains the subsequent cascade.
-
-Recovery requires either an explicitly started new game that acquires a
-fresh, confirmed five-ball rack, or the existing service-abort procedure
-with a fresh full-rack observation for an additional 500 ms and an empty
-shooter lane. Gather all five balls before recovery. Service abort ends
-the current attempt. There is no automatic downward rebasing of BIS and
-no automatic unlatch when an intermittent sensor happens to recover.
-
-`TROUGH_SAFETY,FAULT,<code>,<trusted>,<observed>,<feedSeq>` is sent on the
-fault and repeated every two seconds, even with sensor logging off.
-`TROUGH_SAFETY,OK` follows verified recovery and is also repeated while
-initialized and healthy, so a reconnect or lost OK cannot leave a stale
-GUI warning. Sensor `stateFlags` bits 8
-and 9 report the latch and pending baseline; existing fields retain their
-positions. The matching GUI shows a persistent `BALL SENSOR FAULT - SERVICE`
-message until firmware confirms recovery.
-
-`python -B test/run_trough_runtime.py` now also checks the recorded
-57/34/48 ADC failure levels, all feed reasons including Dave/SpaceCoke,
-missing departure without a shooter witness, latch retention, controlled
-service/new-game recovery, closed-shooter departure measurement, fast
-ball-save, overlapping Dave return and three-ball top-up followed by
-multiball-end/final-drain. Lifecycle tests run with the current 30 ADC
-ballstack default; the historical 57/34/48 trace retains its original
-100 ADC threshold. Tilt collection now runs without a blocking wait, using the common shooter
-handler and bounded UFO pulses. Serial/status and service controls stay alive.
-
-Run `python test/run_trough_runtime.py` (GCC, Clang or Visual Studio 2022
-Community). It compiles the actual firmware trough functions and decision
-conditions with deterministic ADC/time inputs. Cases cover A4 recovering
-before a drain, short spikes, two-ball multiball with only A4 falsely low,
-real final returns, simultaneous returns, sample gaps and stale multiball
-end evidence. The old one-second sampling gate reproduces a false drain.
-
-Gameplay now samples the trough on every MIV pass. Pending sensor changes,
-samples older than 150 ms and interrupted confirmation windows cannot
-justify a drain or multiball end. Sensor logging remains observer-only.
-A sustained false signal identical to a real occupied sensor still needs
-hardware/log diagnosis; this change does not claim to distinguish those.
+A teljes Python regresszió külön worktree-ből is futtatható. A repo melletti
+GUI checkout helyett a **CNC_GUI_ROOT** környezeti változóval adható meg a
+GUI könyvtára.
 
 ## SRAM watchdog
 

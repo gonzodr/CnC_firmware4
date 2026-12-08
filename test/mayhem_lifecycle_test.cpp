@@ -30,16 +30,15 @@ struct WavStub {
   void trackResume(int track) { if (track == TRK_THEME) themeResumes++; }
 } wTrig;
 int runningGameMode = GAME_MULTIBALL_MAYHEM, shoot = 0, BIS = 5;
-int bisFiveReads = 4, BALL_DRAIN_CONFIRM_READS = 4;
-unsigned long bisFiveSince = 0, BALL_DRAIN_CONFIRM_MS = 400;
+bool BallTroughCollected() { return shoot == 0 && BIS == 5; }
 int player = 1, numofplayers = 1, ball, bonus, bonusx, intmon;
 int multiball, multiloopsw, BrdgLowActive, BrdgHighActive, BIP;
-int ballsaversw, sidelaneBallsaverSw, maxBallSw, troughExpectedSidelaneArrival, firstplay;
+int ballsaversw, maxBallSw, firstplay;
 unsigned long ballsavetimer, ballsavetime, highLoopArmT;
 unsigned long score[5] = {};
 int outputs[2] = {HIGH, HIGH}, entries = 0;
 void digitalWrite(int pin, int value) { outputs[pin] = value; }
-void MIV(boolean) {} void SendData() {} void PlayBakedEffectOnce(uint8_t) {}
+void SendData() {} void PlayBakedEffectOnce(uint8_t) {}
 void ResetPendingBallSaves() {}
 boolean StartWeedMultiball(uint8_t stage, uint8_t context) {
   assert(context == WEED_MB_FROM_CHALLENGE);
@@ -65,7 +64,7 @@ unsigned long jackpot(unsigned long base) {
   return points;
 }
 void ready() {
-  BIS = 5; bisFiveReads = 4; bisFiveSince = clockMs - 500;
+  BIS = 5;
   MayhemUpdate();
   assert(mayhemState == MAYHEM_READY);
   clockMs += 5000;
@@ -118,7 +117,7 @@ int main() {
   }
   assert(entries == 4 && wTrig.themeResumes == 1);
   BIS = 4; MayhemUpdate(); assert(mayhemState == MAYHEM_SETTLE);
-  BIS = 5; bisFiveSince = clockMs - 500;
+  BIS = 5;
   MayhemUpdate(); assert(mayhemState == MAYHEM_COMPLETE && intmon == 2);
 
   // Timeout ends an attempt; only stable full trough releases the next player.
@@ -132,7 +131,7 @@ int main() {
   assert(!MayhemScoringEnabled());
   assert(outputs[0] == LOW && outputs[1] == LOW);
   MayhemUpdate(); assert(player == 1);
-  BIS = 5; bisFiveSince = clockMs - 500;
+  BIS = 5;
   MayhemUpdate(); assert(player == 2 && mayhemState == MAYHEM_WAIT_TROUGH);
   ready(); assert(mayhemStage == 0 && BIP == 2);
 

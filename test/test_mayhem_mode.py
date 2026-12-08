@@ -26,15 +26,14 @@ class MayhemModeTests(unittest.TestCase):
 
     def test_normal_drain_lifecycle_is_blocked(self):
         self.assertIn(
-            "if (!MayhemOwnsGameLifecycle() && ballsaversw == LOW",
+            "if (!MayhemOwnsGameLifecycle() && !ballsaversw",
             MAIN,
         )
         self.assertIn("MAYHEM_COMPLETE", MAYHEM)
         self.assertIn("MayhemOwnsGameLifecycle() && !MayhemScoringEnabled()", MAIN)
 
     def test_stage_waits_for_stable_full_trough(self):
-        self.assertIn("bisFiveReads >= BALL_DRAIN_CONFIRM_READS", MAYHEM)
-        self.assertIn("millis() - bisFiveSince >= BALL_DRAIN_CONFIRM_MS", MAYHEM)
+        self.assertIn("return BallTroughCollected();", MAYHEM)
         self.assertIn("if (!MayhemTroughStable()) return;", MAYHEM)
 
     def test_jackpot_and_result_protocol_are_connected(self):

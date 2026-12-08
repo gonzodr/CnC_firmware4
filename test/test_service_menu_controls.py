@@ -33,7 +33,7 @@ class ServiceMenuControlTests(unittest.TestCase):
 
     def test_service_abort_stops_coils_but_does_not_hold_the_gui_for_drain(self):
         self.assertIn("DisableGameplayCoilsForService();", SKETCH)
-        self.assertIn("serviceAbortUfoPulse", SKETCH)
+        self.assertIn("StartUfoCoilPulse();", SKETCH.split("void ServiceAbortUpdate()", 1)[1])
         self.assertIn("SimDigitalRead(shooterLaneSwitch) == LOW", SKETCH)
         self.assertIn('Serial.println(F("SERVICE_DRAINED"));', SKETCH)
 
