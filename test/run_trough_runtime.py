@@ -70,16 +70,55 @@ int main() {
  sampledLane=true;scanFor(2400);
  assert(troughSafetyFaultLatched&&troughFaultCode==4&&BIS==5);
  assert(!BeginTroughFeedFor(1)&&!BeginTroughFeedFor(3)&&!BeginTroughFeedFor(4));
- sampledLane=false;mask(0x1F);scanFor(1200);
- assert(!RecoverTroughAfterService()&&!BallTroughCollected());
- serviceAbortActive=true;serviceAbortFullSince=clockNow-600;
- assert(RecoverTroughAfterService()&&TroughTrustedPhysicalMatch());
+ BIP=3;save(10000);pendingBallSaves=1;pendingDaveSaves=1;troughSaveReserved=true;
+ mask(0x1F);scanFor(1800);
+ assert(troughSafetyFaultLatched&&!BallTroughCollected()); // Shooter still occupied.
+ sampledLane=false;scanFor(600);
+ assert(TroughTrustedPhysicalMatch()&&troughFaultCode==0&&shoot==0);
+ assert(pendingBallSaves==1&&pendingDaveSaves==1&&!troughSaveReserved);
+ assert(ballDrainArmed&&nextMessages==0&&endMessages==0);
  for(int i=0;i<5;i++)analogThreshold[i]=30;
 
+ // The second cabinet game had already sent NEXT when A4 went empty.
+ reset(5);firstplay=true;ball=2;ballDrainArmed=false;
+ summaryWaitActive=true;summaryWaitStartedAt=clockNow;
+ mask(0x0F);scanFor(510);
+ assert(BIS==5&&troughSafetyFaultLatched&&troughFaultCode==2);
+ mask(0x1F);scanFor(1000);assert(!TroughTrustedPhysicalMatch()); // Delay before recheck.
+ physical[H]=1;scanFor(1000);assert(troughSafetyFaultLatched); // VUK still occupied.
+ physical[H]=0;scanFor(10);assert(TroughTrustedPhysicalMatch()&&troughFaultCode==0);
+ Ballhandler();
+ assert(firstplay&&summaryWaitActive&&ball==2&&troughFeedSeq==0&&nextMessages==0);
+ summaryWaitActive=false;plantEnabled=false;Ballhandler();
+ assert(troughFeedSeq==1&&ball==2&&nextMessages==0);
+
+ // A ball that was already live still goes through one normal drain
+ // confirmation after the rack is restored.
+ reset(4,1);mask(0x07);scanFor(510);assert(troughFaultCode==2);
+ mask(0x1F);scanFor(1510);assert(TroughTrustedPhysicalMatch());
+ Ballhandler();assert(nextMessages==0);
+ scanFor(BALL_DRAIN_CONFIRM_MS);Ballhandler();Ballhandler();
+ assert(nextMessages==1&&summaryWaitActive&&ball==2);
+
+ // A fault during the opening serve cannot charge the player for a ball
+ // that was never witnessed at the shooter lane.
+ reset(5);firstplay=true;ballDrainArmed=false;plantEnabled=false;
+ assert(BeginTroughFeedFor(1));mask(0x07);scanFor(810);
+ assert(troughFaultCode==4&&troughSafetyFaultLatched&&!firstplay);
+ mask(0x1F);scanFor(1700);
+ assert(TroughTrustedPhysicalMatch()&&firstplay&&!ballDrainArmed);
+ Ballhandler();
+ assert(troughFeedSeq==2&&ball==1&&nextMessages==0&&endMessages==0);
+
+ // A return to a partial rack cannot self-clear a fault. The legacy
+ // service-abort path still owns recovery while in service.
  reset(4,1);mask(0x07);scanFor(510);
  assert(BIS==4&&troughSafetyFaultLatched&&troughFaultCode==2);
- mask(0x1F);scanFor(1000);assert(!TroughTrustedPhysicalMatch());
- ResetTrustedTroughForNewGame();scanFor(510);assert(BIS==5&&TroughTrustedPhysicalMatch());
+ mask(0x0F);scanFor(2600);assert(!TroughTrustedPhysicalMatch());
+ intmon=4;serviceAbortActive=true;mask(0x1F);scanFor(1500);
+ assert(troughSafetyFaultLatched);
+ serviceAbortFullSince=clockNow-600;
+ assert(RecoverTroughAfterService()&&TroughTrustedPhysicalMatch());
 
  // The held outlane and a brief open bounce leave a single credit. A
  // second outlane can qualify independently while the same save is active.

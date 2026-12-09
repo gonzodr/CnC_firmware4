@@ -1469,7 +1469,9 @@ void LatchTroughSafetyFault(uint8_t code, unsigned long now) {
   if (troughSafetyFaultLatched == HIGH) return;
   SetTroughFault(code, now);
   troughSafetyFaultLatched = HIGH;
-  ResetBallDrainQualification();
+  // Keep the prior ball's eligibility, but discard its full-rack timer.
+  // The safety latch blocks both drain and feed until the rack is proven.
+  fullTroughTiming = LOW;
   SendTroughSafetyState();
 }
 
@@ -1532,7 +1534,39 @@ boolean TroughTrustedPhysicalMatch() {
          troughObservedCount == BIS && TroughSampleFresh(millis());
 }
 
+void RecoverLatchedTrough(unsigned long now) {
+  if (intmon != 0 || (troughFaultCode != 2 && troughFaultCode != 4) ||
+      now - troughFaultSince < TROUGH_RECHECK_DELAY_MS + TROUGH_SETTLE_MS ||
+      !TroughFullAndClear(now)) return;
+
+  const uint8_t recoveredCode = troughFaultCode;
+  // The full rack gives a trustworthy baseline, but doesn't attribute any
+  // returns or prove a reserved save was delivered. Leave credits owed.
+  if (recoveredCode == 4 && lastTroughFeedReason == 1) {
+    // An opening serve without a lane arrival must retry the same ball.
+    // A witnessed launch can settle through the usual full-rack drain gate.
+    firstplay = !troughLaneArrivalSeen;
+    ballDrainArmed = troughLaneArrivalSeen;
+  }
+  BIS = TROUGH_BALL_COUNT;
+  trustedTroughInitialized = HIGH;
+  troughDelivery = TROUGH_IDLE;
+  troughSaveReserved = LOW;
+  shoot = LOW;
+  troughSafetyFaultLatched = LOW;
+  ClearTroughFault();
+  Serial.print(F("TROUGH_RECHECK,")); Serial.print(recoveredCode);
+  Serial.print(F(",RECOVERED,FULL_RACK_RESYNC,feed=")); Serial.print(troughFeedSeq);
+  Serial.print(F(",stock=")); Serial.println(BIS);
+  Serial.println(F("TROUGH_SAFETY,OK"));
+  troughSafetyLastReportAt = now;
+}
+
 void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
+  if (troughSafetyFaultLatched) {
+    RecoverLatchedTrough(now);
+    return;
+  }
   if (!trustedTroughInitialized) {
     if (!TroughFullAndClear(now)) return;
     BIS = observed;
@@ -1543,7 +1577,7 @@ void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
     troughSafetyLastReportAt = now;
     return;
   }
-  if (troughSafetyFaultLatched || troughDelivery == TROUGH_PULSE) return;
+  if (troughDelivery == TROUGH_PULSE) return;
 
   const boolean rechecking = troughDelivery == TROUGH_UNCERTAIN;
   if (rechecking && now - troughFaultSince < TROUGH_RECHECK_DELAY_MS + TROUGH_SETTLE_MS) return;
