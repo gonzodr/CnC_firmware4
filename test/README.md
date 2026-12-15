@@ -48,7 +48,10 @@ visszatérés, esetenként egy gyenge kilövés. A fix stresszesetek 2 ms-os
 ciklust, 1,9 másodperces sávba érést, illetve átforduláskor 100 ms-os
 cikluskihagyást is vizsgálnak. Ezek választott teszthatárok; nem mért
 kabinet-hibaarányok. Az ADC a mediánolvasó helyettesített kimenete.
-Tartós hibás szenzorjelet a teszt nem injektál.
+A véletlen profil mellett a `run_trough_runtime.py` tartós hibás optóképeket
+is injektál. A célzott modellteszt külön ellenőrzi a 2000–2100 ms között
+érkező SW13-éleket, a dupla DAVE-jelet, az összesítő közbeni tiltet,
+a parancs nélkül kiürülő sávot és a visszagurulással átfedő lassú kiadást.
 
 A `policy_*` esetek elkülönített, javasolt szabályt ellenőriznek: a
 védelem alatt már jelzett DAVE-mentés nem veszhet el átmeneti tiltás vagy
@@ -92,14 +95,32 @@ A közös kiadási kapu egy igényt foglal le, és egy 50 ms-os tárimpulzust
 indít. A készlet a bizonyított átadás és a frissen rendezett kép együttes
 feldolgozásakor frissül. Az SW13 külön 25 ms-os szűrést kap. A távozást
 alátámaszthatja a legalább 60 ms-ig megfigyelt, egy golyóval kisebb
-összefüggő köztes maszk. A köztes megfigyelés az átadás bizonyítéka, a
-készletközléshez megmarad az 500 ms. Teljes induló tárnál, illetve egyetlen
-kint lévő, már DAVE-en jelzett golyónál az új SW13-zárás önállóan is
-hozzárendelhető a kiadáshoz. A következő impulzushoz az SW13-nak üresnek
-kell maradnia 500 ms-ig, és az előző tárimpulzus kezdete óta 2 s-nak kell
-eltelnie. A kiadási időhatár után bizonyíték nélküli átadás hibát reteszel.
+összefüggő köztes maszk. A vezérlő az első szűrt SW13-zárás nyers
+kezdőidejét menti. A 2000 ms után induló érkezés a késleltetett egyeztetésbe
+kerül, a pergésszűrés közben sem vész el. A következő impulzushoz 500 ms
+szabad sáv kell. Az előző impulzus kezdetétől legalább 2 s telik el,
+részleges tárból indult előző kiadásnál 2,5 s. A plusz idő mérsékli a
+visszagurulás kockázatát. Két golyót az SW13 egyedül nem tud megkülönböztetni.
+A `shoot` jelző a naplót szolgálja. A kiadást a tranzakció és a sáv vezérli.
 
-A D/E-kontaktus aktív védelem alatt azonnal csereigényt ad. Szabad útnál
+Visszatéréskor a teljes tár első alkalmas 500 ms-os képe rögzíti a mentési
+jogosultságot. A könyveléshez a maszk több mint 1000 ms-ig változatlan
+marad. Egy optóél vagy 30 ms-nál nagyobb mintaköz elveti a jelöltet.
+Az utolsó pályatalálat tele tárnál és a 2-es vagy 4-es retesz feloldása
+egyaránt 500 ms-ra felfüggeszti az új kiadást és a lezárást. A normál
+labdavéghez a könyvelés után még 400 ms-os megerősítés kell.
+
+Teljes tárból indulva a tartós 5/5 kép és a foglalt sáv ellentmondás.
+Nyitó kiadásnál ez a sáv első 500 ms-os felszabadulásáig érvényes.
+Ilyenkor a 6-os várakozásból egy új 4/5 kép vagy a szerviz segíthet.
+Ha egy valódi gyors visszatérés ennyire korán kezdődhet, ezt a gépen kell
+ellenőrizni. A 6-os állapotban később igazolt túlzott fogyás is 4-es hibát
+okoz. Ha teljes tárból indult a kiadás és SW13 látta a golyót, a 4-es
+automatikus feloldásához a hiba után újabb távozási jel kell a tele tár előtt.
+
+A D/E-kontaktus aktív védelem alatt azonnal csereigényt ad. A nyitott
+DAVE-jelzések felső határát a könyvelt külső golyók adják, levonva az
+UFO-ban és a már elszámolt, foglalt sávban lévő golyót. Szabad útnál
 a csere már a kifutó golyó visszaérkezése előtt elindul. A következő
 minősített visszatérés elhasználja a hozzá tartozó DAVE-jelzést. Egy
 párosítatlan jelzés 8 s után naplóbejegyzéssel lejár. Az általános
@@ -111,6 +132,35 @@ a késve SW13-ra érő golyót is ki tudja lökni, és foglalt VUK-ot a közös
 védett impulzussal ürít. A teljes tár, az üres sáv és az üres VUK után a
 szerviz visszaállíthatja a könyvelést. A normál labdavég és a Mayhem
 ugyanazt a teljes tárra vonatkozó, friss megfigyelést használja.
+
+## Optóélek naplózása
+
+A `SENSOR_LOG,START` a szokásos `SENSOR_DATA` sorok mellett az alábbi
+külön sorokat is engedélyezi. A szerviz GUI naplózóján ellenőrizendő,
+hogy az új sorokat is menti-e. A soros adatfolyamban közvetlenül láthatók.
+
+```text
+T_EDGE,ms,feedSeq,mask,flags,gapMs,A0,A1,A2,A3,A4
+T_EDGE_LOST,darab
+```
+
+Minden mező tízes számrendszerű. A `mask` legalsó bitje A0. A `gapMs`
+az előző pásztázás óta eltelt idő, 255 felett 255. Az első sorban nulla.
+Az A0–A4 a gyorsítótárazott medián, A5 továbbra is a SENSOR_DATA része.
+
+| A flags bitjei | Jelentés |
+|---|---|
+| 0–1 | 0 nyugalom, 1 impulzus, 2 úton, 3 bizonytalan |
+| 2, 3 | SW13 nyers és szűrt zárása |
+| 4, 5 | Sávérkezés és megfigyelt tárfogyás |
+| 6, 7 | Érvényes és 500 ms-ig rendezett maszk |
+| 8, 9, 10 | Tele kép ellenőrzése, döntés felfüggesztve, sávellentmondás |
+| 11–13 | Tárhibakód |
+
+A hatmintás puffer a megfigyelt változásokat és a túl nagy mintaközöket
+tárolja. Ha nincs hely a soros adón, a küldés vár. Túlcsorduláskor a
+kimaradt események számát a puffer ürülése után a T_EDGE_LOST közli.
+Az új naplóteszt a `test/trough_log_test.cpp` fájlban található.
 
 ## Flipperkarok játékállapot szerinti tiltása
 

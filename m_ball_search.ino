@@ -102,6 +102,7 @@ void ObserveBallSearchSwitch(uint8_t pin, unsigned long now) {
   if (searchLastCoil != NO_SEARCH_COIL &&
       pin == searchSwitches[searchLastCoil] &&
       now - searchPulseAt < BALL_SEARCH_SETTLE_MS) return;
+  if (troughObservedCount == TROUGH_BALL_COUNT) HoldFullRackDecisions(now);
   StopBallSearch(F("PLAYFIELD_ACTIVITY"), true);
 }
 

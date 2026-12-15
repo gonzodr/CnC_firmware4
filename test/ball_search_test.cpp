@@ -33,6 +33,8 @@ bool TroughTrustedPhysicalMatch() { return troughObservedConfirmed; }
 bool ShooterRouteClear(unsigned long) { return shooterClear; }
 bool TroughUfoBusy() { return vukBusy; }
 bool CoilGuardPulseAllowed(uint8_t pin) { return guardAllows[pin]; }
+int rackHolds = 0;
+void HoldFullRackDecisions(unsigned long) { ++rackHolds; }
 
 struct TestSerial {
   std::ostringstream stream;
@@ -92,6 +94,10 @@ int main() {
   playAllowed = true;
   now += BallSearch::idleMs;
   troughObservedCount = BIS = TROUGH_BALL_COUNT; // Full rack.
+  ObserveBallSearchSwitch(leftFlipperButton, now);
+  assert(rackHolds == 0);
+  ObserveBallSearchSwitch(pop3Switch, now);
+  assert(rackHolds == 1);
   TickBallSearch();
   assertOutput(-1);
   troughObservedCount = BIS = 4;

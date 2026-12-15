@@ -56,7 +56,8 @@ uint8_t jointStack[5]={},beerCredits[5]={};
 unsigned long score[5]={};
 namespace Scoring { const int JOINT_POINTS[3]={},JOINT_BONUS[3]={}; }
 struct CRGB { static constexpr int Black=0,Red=1; };
-int leds[1]={},ledState=0;
+int leds[1]={};
+bool ledState=false;
 struct WavStub {
  void trackPlaySolo(int){} void trackPlayPoly(int){} void stopAllTracks(){}
  void trackPause(int){} void trackLoop(int,int){} void trackResume(int){}
@@ -227,6 +228,9 @@ void save(unsigned long duration){StartBallSave(duration);}
 void frame(int dt=10){
  updatePlant();
  UpdateBallTrough();
+ // Check telemetry before a new feed in this frame could set shoot again.
+ if(shoot && troughDelivery==TROUGH_IDLE && TroughFullAndClear(clockNow))
+  fail("shoot_telemetry_stuck_after_full_resync");
  int beforeNext=nextMessages+endMessages;
  if(serviceAbortActive)ServiceAbortUpdate();
  else if(intmon==0){
@@ -258,6 +262,53 @@ void result(const std::string& name,bool policy=false){
 }
 
 void fixedCases(){
+ // Neither the debounce grace interval nor a later edge can lose a serve.
+ for(int dt:{10,20})for(int at:{2000,2010,2020,2030,2040,2100}){
+  if(at%dt)continue;
+  reset(5);firstplay=true;ballDrainArmed=false;laneDelay=at-feedDelay;
+  runFor(3000,dt);
+  require(troughLaneArrivalSeen && troughLaneArrivalAt-troughFeedStartedAt==(unsigned long)at,
+          "lane_edge_lost");
+  require((troughDelivery==TROUGH_UNCERTAIN)==(at>2000),"wrong_arrival_class");
+  runFor(3000,dt);drain(1);runFor(16000,dt);
+  require(physical[P]==1&&feedCommands==2&&!troughFaultCode,"lost_return_after_late_edge");
+  result("lane_boundary_"+std::to_string(dt)+"_"+std::to_string(at));
+ }
+
+ reset(4,1);save(10000);AutoKick=true;manual=false;move(P,C);later(C,R,400);
+ {bool closed=false;unsigned long last=0;
+  for(int t=0;t<6000;t+=20){
+   frame(20);ObserveDaveOutlane(t==0||t==60,&closed,&last,clockNow);
+  }}
+ require(feedCommands==1&&physical[P]==1&&!expectedSidelaneReturns&&!BallSavesPending(),
+         "one_outlane_two_replacements");result("dave_repeated_edge");
+
+ reset(4,1);save(800);drain(1);runFor(4000);
+ require(feedCommands==1&&physical[P]==1&&!nextMessages,"lost_save_during_full_verification");
+ result("full_rack_preserves_earned_save");
+
+ reset(5);firstplay=true;ballDrainArmed=false;manual=false;
+ later(L,P,400);later(P,C,2000);later(C,R,2200);runFor(12000);
+ require(!launchCommands&&!shoot&&nextMessages==1,"idle_shoot_stuck");
+ result("uncommanded_lane_exit");
+
+ reset(4,1);drain(1);runFor(1800);
+ require(summaryWaitActive,"missing_summary");
+ for(int i=0;i<3;i++){
+  tiltSwitch=true;Tilt();frame();tiltSwitch=false;
+  for(int j=0;j<90;j++){if(!ballTilted)Tilt();frame();}
+ }
+ runFor(20000);
+ require(!ballTilted&&nextMessages==1&&feedCommands==1&&physical[P]==1,
+         "summary_tilt_prevented_next_ball");result("tilt_between_balls");
+
+ reset(3,2);BIP=4;AutoKick=true;manual=false;multiball=3;save(30000);
+ laneDelay=2400;later(P,L,100);runFor(2500);
+ require(feedCommands==1&&physical[L]==1,"slow_serve_unprotected_after_rollback");
+ runFor(8000);
+ require(feedCommands==2&&physical[P]==4,"rollback_refill_did_not_resume");
+ result("rollback_before_very_slow_serve");
+
  reset(5);firstplay=true;runFor(3500);
  require(physical[P]==1&&feedCommands==1,"first_ball_not_launched_once");result("first_ball");
 
@@ -666,10 +717,12 @@ void physicalMatrix(){
    for(int i=0;i<12&&!nextMessages;i++){
     if(physical[P])drain(physical[P]);
     runFor(1000,profile?30:10);
-    if(goal==0&&physical[R]==5)break;
+    // Reaching the rack physically starts confirmation. A collector must
+    // finish the firmware's verification too, including a delayed resync.
+    if(goal==0&&physical[R]==5&&BallTroughCollected())break;
    }
    if(verifyCollectionAfterUncertain()) ambiguous++;
-   else require(goal==0?(physical[R]==5&&!nextMessages):(nextMessages==1),"matrix_collection_stalled");
+   else require(goal==0?(physical[R]==5&&BallTroughCollected()&&!nextMessages):(nextMessages==1),"matrix_collection_stalled");
    std::string cellName="matrix_r"+std::to_string(r)+"d"+std::to_string(d)+"l"+std::to_string(l)+"p"+std::to_string(p)+"h"+std::to_string(h)+"g"+std::to_string(goal)+"s"+std::to_string(protectedPlay)+"t"+std::to_string(profile);
    std::printf("CELL {\"name\":\"%s\",\"ok\":%s,\"detail\":\"%s\"}\n",cellName.c_str(),errors.empty()?"true":"false",errors.empty()?"":errors[0].c_str());
    if(!errors.empty()){

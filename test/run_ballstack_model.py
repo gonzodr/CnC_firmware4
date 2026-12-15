@@ -19,6 +19,7 @@ NAMES = [
     'ResetBallDrainQualification', 'ResetTroughSensorFilters', 'ResetTrustedTroughForNewGame',
     'SampleTroughSensors', 'ObserveTroughShooter', 'TroughSampleFresh', 'ShooterRouteClear',
     'TroughUfoBusy', 'SetTroughFault', 'ClearTroughFault', 'SendTroughSafetyState',
+    'HoldFullRackDecisions', 'FullRackOnHold', 'QualifyFullReturn',
     'LatchTroughSafetyFault', 'BeginTroughRecheck', 'ServiceTroughSafety', 'TroughFullAndClear',
     'RecoverTroughAfterService', 'ServiceAbortUpdate', 'TroughTrustedPhysicalMatch',
     'RecoverLatchedTrough', 'TroughFeedSourceSeen', 'ReconcileTrustedTrough',
@@ -60,6 +61,15 @@ def generate(source, runtime=None):
 # Each replacement has to match exactly once. These are plausible programming
 # mistakes, not simulated hardware failures. No score is claimed for equivalents.
 MUTATIONS = [
+    ('lose_late_edge', 'troughLaneArrivalSeen = HIGH;',
+     'troughLaneArrivalSeen = shooterRawSince - troughFeedStartedAt <= TROUGH_ARRIVAL_TIMEOUT_MS;'),
+    ('duplicate_outlane_credit', 'expectedSidelaneReturns >= available', 'false'),
+    ('expire_during_verification', 'troughFullPending ? troughFullSave : BallSaveActiveAt(now)',
+     'BallSaveActiveAt(now)'),
+    ('omit_rollback_spacing', 'troughStockBefore < TROUGH_BALL_COUNT ? SHOOTER_CLEAR_MS : 0UL',
+     '0UL'),
+    ('tilt_during_summary', 'summaryWaitActive || (firstplay && troughDelivery == TROUGH_IDLE)',
+     'false'),
     ('omit_mask_reset',
      'if (!continuous || troughStableMask != previousMask || troughKnownMask != previousKnown)',
      'if (!continuous)'),

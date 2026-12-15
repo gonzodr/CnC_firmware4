@@ -659,6 +659,15 @@ boolean troughHasFed = LOW;
 uint8_t troughStockBefore = 0;
 boolean troughDepartureSeen = LOW;
 boolean troughLaneArrivalSeen = LOW;
+unsigned long troughLaneArrivalAt = 0;
+// A return that fills the rack can end the round or authorize another feed.
+// Keep its save entitlement at first confirmation while verifying the rack.
+boolean troughFullPending = LOW;
+boolean troughFullSave = LOW;
+boolean troughHoldActive = LOW;
+unsigned long troughHoldStartedAt = 0;
+boolean troughFullConflict = LOW;
+boolean fullServeRoutePending = LOW;
 boolean troughSoleDaveBall = LOW;
 boolean troughSaveReserved = LOW;
 
@@ -1213,6 +1222,7 @@ void loop() {
   ServiceTroughSafety(); // Fault reporting is independent of sensor logging.
   SensorTelemetryPoll(); // kapcsolhato 10 Hz-es nyers tar/UFO diagnosztika
   ServiceSwitchLog();    // kapcsolhato, el-vezerelt digitalis bemenet-naplo
+  PollTroughEdgeLog();
   ServiceWeedMeter(); // Legfeljebb 25 ms-os I2C probalkozas a jateklogika elott.
 
   if (intmon != 0) { // 1 = attract, 2 = hiscore/nevbevitel, 3 = player select
@@ -1344,6 +1354,9 @@ void ResetBallDrainQualification() {
 }
 
 void ResetTroughSensorFilters() {
+  fullServeRoutePending = LOW;
+  troughFullPending = LOW;
+  troughFullConflict = LOW;
   troughKnownMask = 0;
   troughStableMask = 0;
   troughSampled = LOW;
@@ -1354,6 +1367,7 @@ void ResetTroughSensorFilters() {
 }
 
 void ResetTrustedTroughForNewGame() {
+  troughHoldActive = LOW;
   ResetPendingBallSaves();
   trustedTroughInitialized = LOW;
   troughDelivery = TROUGH_IDLE;
@@ -1392,6 +1406,7 @@ void SampleTroughSensors(unsigned long now, boolean continuous) {
     }
   }
   if (!continuous || troughStableMask != previousMask || troughKnownMask != previousKnown) {
+    troughFullPending = LOW;
     troughMaskSince = now;
     fullTroughTiming = LOW;
   }
@@ -1417,9 +1432,12 @@ void ObserveTroughShooter(unsigned long now, boolean continuous) {
   shooterLaneClosed = closed;
   if (!closed) {
     shooterOpenedAt = now;
-  } else if (troughDelivery == TROUGH_UNCERTAIN ||
-             ((troughDelivery == TROUGH_PULSE || troughDelivery == TROUGH_IN_TRANSIT) &&
-              shooterRawSince - troughFeedStartedAt <= TROUGH_ARRIVAL_TIMEOUT_MS)) {
+    // Telemetry only. The transaction and the debounced route gate decisions.
+    shoot = LOW;
+  } else if (troughDelivery != TROUGH_IDLE && !troughLaneArrivalSeen) {
+    // Capture the first edge even if debounce finishes inside the timeout
+    // grace interval. The delivery state machine classifies it below.
+    troughLaneArrivalAt = shooterRawSince;
     troughLaneArrivalSeen = HIGH;
   }
 }
@@ -1469,6 +1487,8 @@ void LatchTroughSafetyFault(uint8_t code, unsigned long now) {
   if (troughSafetyFaultLatched == HIGH) return;
   SetTroughFault(code, now);
   troughSafetyFaultLatched = HIGH;
+  // Evidence from before the contradiction cannot vouch for a recovery.
+  if (code == 4) troughDepartureSeen = LOW;
   // Keep the prior ball's eligibility, but discard its full-rack timer.
   // The safety latch blocks both drain and feed until the rack is proven.
   fullTroughTiming = LOW;
@@ -1478,11 +1498,14 @@ void LatchTroughSafetyFault(uint8_t code, unsigned long now) {
 void BeginTroughRecheck(unsigned long now) {
   troughDelivery = TROUGH_UNCERTAIN;
   SetTroughFault(TROUGH_RECHECK_CODE, now);
-  ResetBallDrainQualification();
+  fullTroughTiming = LOW;
   SendTroughSafetyState();
   Serial.print(F("TROUGH_RECHECK,")); Serial.print(TROUGH_RECHECK_CODE);
   Serial.print(F(",WAITING,"));
   if (!troughLaneArrivalSeen) Serial.print(F("LANE_ARRIVAL_UNCONFIRMED"));
+  else if (troughFullConflict) Serial.print(F("RACK_LANE_CONFLICT"));
+  else if (troughLaneArrivalAt - troughFeedStartedAt > TROUGH_ARRIVAL_TIMEOUT_MS)
+    Serial.print(F("LATE_LANE_ARRIVAL"));
   else Serial.print(F("SOURCE_DEPARTURE_UNCONFIRMED"));
   Serial.print(F(",feed=")); Serial.print(troughFeedSeq);
   Serial.print(F(",before=")); Serial.print(troughStockBefore);
@@ -1510,12 +1533,37 @@ boolean TroughFullAndClear(unsigned long now) {
          ShooterRouteClear(now) && !TroughUfoBusy();
 }
 
+void HoldFullRackDecisions(unsigned long now) {
+  troughHoldStartedAt = now;
+  troughHoldActive = HIGH;
+  fullTroughTiming = LOW;
+}
+
+boolean FullRackOnHold(unsigned long now) {
+  if (troughHoldActive && now - troughHoldStartedAt >= TROUGH_SETTLE_MS)
+    troughHoldActive = LOW;
+  return troughHoldActive;
+}
+
+boolean QualifyFullReturn(unsigned long now) {
+  if (!TroughFullAndClear(now) || troughFullConflict) return false;
+  if (!troughFullPending) {
+    troughFullPending = HIGH;
+    troughFullSave = BallSaveActiveAt(now);
+  }
+  // Keep the 500 ms optical filter. Require a second uninterrupted window
+  // before spending a full-rack return. A new mask/gap cancels the candidate.
+  return now - troughMaskSince > 2UL * TROUGH_SETTLE_MS && !FullRackOnHold(now);
+}
+
 boolean RecoverTroughAfterService() {
   const unsigned long now = millis();
   if (!serviceAbortActive || serviceAbortFullSince == 0 ||
       now - serviceAbortFullSince < TROUGH_SETTLE_MS || !TroughFullAndClear(now)) return false;
   BIS = TROUGH_BALL_COUNT;
   ResetPendingBallSaves();
+  troughFullPending = troughFullConflict = troughHoldActive = LOW;
+  fullServeRoutePending = LOW;
   trustedTroughInitialized = HIGH;
   troughSafetyFaultLatched = LOW;
   troughDelivery = TROUGH_IDLE;
@@ -1537,9 +1585,15 @@ boolean TroughTrustedPhysicalMatch() {
 void RecoverLatchedTrough(unsigned long now) {
   if (intmon != 0 || (troughFaultCode != 2 && troughFaultCode != 4) ||
       now - troughFaultSince < TROUGH_RECHECK_DELAY_MS + TROUGH_SETTLE_MS ||
-      !TroughFullAndClear(now)) return;
+      !TroughFullAndClear(now) || FullRackOnHold(now) || troughFullConflict) return;
+  // A 5 -> 0/1/2/3 contradiction and a lane arrival cannot be resolved
+  // by another uncorroborated full reading. Service may explicitly resync.
+  if (troughFaultCode == 4 && troughStockBefore == TROUGH_BALL_COUNT &&
+      troughLaneArrivalSeen && !troughDepartureSeen) return;
 
   const uint8_t recoveredCode = troughFaultCode;
+  fullServeRoutePending = LOW;
+  HoldFullRackDecisions(now);
   // The full rack gives a trustworthy baseline, but doesn't attribute any
   // returns or prove a reserved save was delivered. Leave credits owed.
   if (recoveredCode == 4 && lastTroughFeedReason == 1) {
@@ -1601,7 +1655,7 @@ void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
     const boolean resyncFullRack = rechecking && troughStockBefore < TROUGH_BALL_COUNT &&
                                    TroughFullAndClear(now);
     if (!deliveryConfirmed && !resyncFullRack) return;
-    if (observed == TROUGH_BALL_COUNT && !TroughFullAndClear(now)) return;
+    if (observed == TROUGH_BALL_COUNT && !QualifyFullReturn(now)) return;
 
     const uint8_t returned = deliveryConfirmed ? observed + 1 - troughStockBefore
                                               : observed - troughStockBefore;
@@ -1632,7 +1686,7 @@ void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
       return;
     }
     if (observed > BIS) {
-      if (observed == TROUGH_BALL_COUNT && !TroughFullAndClear(now)) return;
+      if (observed == TROUGH_BALL_COUNT && !QualifyFullReturn(now)) return;
       const uint8_t returned = observed - BIS;
       BIS = observed;
       RecordTroughReturns(returned, now);
@@ -1656,6 +1710,26 @@ void UpdateBallTrough() {
   troughLastSampleAt = now;
   troughSampled = HIGH;
   ExpireDaveReturns(now);
+  FullRackOnHold(now);
+
+  // With a full starting rack even a replacement must leave the lane
+  // before it can return. For an opening serve also wait for route
+  // clearance. Its 4/5 stock may have settled before the player launched.
+  if (fullServeRoutePending && troughLaneArrivalSeen) {
+    if (troughObservedValid && troughObservedCount == TROUGH_BALL_COUNT) {
+      if (troughObservedConfirmed && troughDelivery == TROUGH_IDLE && !troughSafetyFaultLatched) {
+        troughFullConflict = HIGH;
+        troughDepartureSeen = LOW;
+        BeginTroughRecheck(now);
+      } else if (troughDelivery != TROUGH_IDLE) {
+        troughFullConflict = HIGH;
+        troughDepartureSeen = LOW;
+      }
+    } else if (lastTroughFeedReason == 1 ? ShooterRouteClear(now) :
+               (!shooterLaneClosed && !shooterRawClosed)) {
+      fullServeRoutePending = LOW;
+    }
+  }
 
   if ((troughDelivery == TROUGH_IN_TRANSIT || troughDelivery == TROUGH_UNCERTAIN) &&
       troughObservedValid &&
@@ -1664,7 +1738,18 @@ void UpdateBallTrough() {
     // Corroboration for the lane edge only. The shared 500 ms window
     // still governs stock, return credit, a new pulse and ball end.
     troughDepartureSeen = HIGH;
+    troughFullConflict = LOW;
   }
+  // A late contradiction takes priority even during the delayed code-6 retry.
+  if (!troughSafetyFaultLatched && troughObservedConfirmed &&
+      (troughDelivery == TROUGH_IN_TRANSIT || troughDelivery == TROUGH_UNCERTAIN) &&
+      troughObservedCount + 1 < troughStockBefore) {
+    troughDelivery = TROUGH_UNCERTAIN;
+    LatchTroughSafetyFault(4, now);
+  }
+  if (troughDelivery == TROUGH_IN_TRANSIT && troughLaneArrivalSeen &&
+      troughLaneArrivalAt - troughFeedStartedAt > TROUGH_ARRIVAL_TIMEOUT_MS)
+    BeginTroughRecheck(now);
   if (troughObservedConfirmed) ReconcileTrustedTrough(troughObservedCount, now);
   if (troughDelivery == TROUGH_IN_TRANSIT) {
     // When both witnesses are available the optical window can finish
@@ -1674,9 +1759,6 @@ void UpdateBallTrough() {
         ? TROUGH_SETTLE_MS : SHOOTER_SWITCH_DEBOUNCE_MS + TROUGH_MAX_SAMPLE_GAP_MS);
     if ((!troughLaneArrivalSeen || !sourceSeen) && now - troughFeedStartedAt > limit) {
       BeginTroughRecheck(now);
-    } else if (troughObservedConfirmed && troughObservedCount + 1 < troughStockBefore) {
-      troughDelivery = TROUGH_UNCERTAIN;
-      LatchTroughSafetyFault(4, now);
     }
   }
   if (troughDelivery != TROUGH_UNCERTAIN && troughKnownMask == 0x1FU && !troughObservedValid &&
@@ -1697,7 +1779,8 @@ uint16_t TroughSensorStateFlags() {
   // 5=ballsave, 6=multiball, 7=drain armed.
   // 8=latched accounting fault, 9=delivery outstanding.
   uint16_t flags = 0;
-  if (!troughObservedConfirmed || troughDelivery != TROUGH_IDLE) flags |= (1U << 0);
+  if (!troughObservedConfirmed || troughDelivery != TROUGH_IDLE || troughFullPending ||
+      troughSafetyFaultLatched || troughHoldActive) flags |= (1U << 0);
   if (shoot != 0) flags |= (1U << 1);
   if (kick != 0) flags |= (1U << 2);
   if (shooterLaneClosed) flags |= (1U << 3);
@@ -1711,6 +1794,7 @@ uint16_t TroughSensorStateFlags() {
 }
 
 void StartSensorTelemetry() {
+  ResetTroughEdgeLog();
   sensorLogEnabled = HIGH;
   sensorLogLastAt = 0;
   troughFaultReported = LOW;
@@ -1790,6 +1874,7 @@ boolean BallSaveActive() {
 }
 
 void ResetPendingBallSaves() {
+  troughFullSave = LOW;
   pendingBallSaves = 0;
   pendingDaveSaves = 0;
   expectedSidelaneReturns = 0;
@@ -1818,6 +1903,12 @@ uint8_t BallSaveDeficit() {
 
 void QueueDaveSave(unsigned long now) {
   if (!BallSaveActiveAt(now) || expectedSidelaneReturns >= TROUGH_BALL_COUNT) return;
+  // BIS still includes an unconfirmed serve. Only subtract the lane when
+  // it is already accounted for. A ball in the VUK cannot hit an outlane.
+  const int available = TROUGH_BALL_COUNT - BIS -
+      (troughDelivery == TROUGH_IDLE && shooterLaneClosed ? 1 : 0) -
+      (sensorLogRaw[5] < analogThreshold[5] ? 1 : 0);
+  if (!trustedTroughInitialized || expectedSidelaneReturns >= available) return;
   const uint8_t tail = (daveReturnHead + expectedSidelaneReturns) % TROUGH_BALL_COUNT;
   daveReturnStartedAt[tail] = now;
   expectedSidelaneReturns++;
@@ -1825,12 +1916,14 @@ void QueueDaveSave(unsigned long now) {
 }
 
 void RecordTroughReturns(uint8_t returned, unsigned long now) {
+  const boolean eligible = troughFullPending ? troughFullSave : BallSaveActiveAt(now);
+  troughFullPending = LOW;
   // DAVE already earned its replacement as the ball left the playfield.
   while (returned != 0 && expectedSidelaneReturns != 0) {
     returned--;
     ConsumeDaveReturn();
   }
-  if (!BallSaveActiveAt(now)) return;
+  if (!eligible || ballTilted || BIP <= 0) return;
   const uint8_t deficit = BallSaveDeficit();
   while (returned != 0 && pendingDaveSaves + pendingBallSaves < deficit) {
     pendingBallSaves++;
@@ -1844,20 +1937,27 @@ boolean BallSavesPending() {
 
 boolean BeginTroughFeedFor(uint8_t reason) {
   const unsigned long now = millis();
+  if (BIS == TROUGH_BALL_COUNT && FullRackOnHold(now)) return false;
+  // With another ball out, an early lane edge may be a rollback. Allow
+  // the entire arrival window plus route clearance before another feed.
+  const unsigned long spacing = TROUGH_ARRIVAL_TIMEOUT_MS +
+      (troughStockBefore < TROUGH_BALL_COUNT ? SHOOTER_CLEAR_MS : 0UL);
   if (intmon != 0 || ballTilted || summaryWaitActive || MunchiesOwnsGameLoop() ||
-      shoot != 0 || BIS <= 0 ||
+      BIS <= 0 ||
       !TroughTrustedPhysicalMatch() || !ShooterRouteClear(now) ||
-      (troughHasFed && now - troughFeedStartedAt < TROUGH_ARRIVAL_TIMEOUT_MS)) return false;
+      (troughHasFed && now - troughFeedStartedAt < spacing)) return false;
 
   troughFeedSeq++;
   if (troughFeedSeq == 0) troughFeedSeq = 1;
   lastTroughFeedReason = reason;
+  fullServeRoutePending = BIS == TROUGH_BALL_COUNT;
   troughStockBefore = BIS;
   troughSoleDaveBall = reason == 3 && BIS == TROUGH_BALL_COUNT - 1 &&
                        expectedSidelaneReturns == 1;
   troughSaveReserved = (reason == 3) || (reason != 1 && pendingBallSaves != 0);
   troughDepartureSeen = LOW;
   troughLaneArrivalSeen = LOW;
+  troughFullConflict = LOW;
   troughObservedConfirmed = LOW;
   troughMaskSince = now;
   fullTroughTiming = LOW;
@@ -1872,7 +1972,8 @@ boolean BeginTroughFeedFor(uint8_t reason) {
 
 boolean BallDrainTemporarilyBlocked() {
   const unsigned long now = millis();
-  return troughSafetyFaultLatched || troughDelivery != TROUGH_IDLE || shoot != 0 ||
+  return troughSafetyFaultLatched || troughDelivery != TROUGH_IDLE || troughFullPending ||
+         (BIS == TROUGH_BALL_COUNT && FullRackOnHold(now)) ||
          (troughHasFed && now - troughFeedStartedAt < TROUGH_ARRIVAL_TIMEOUT_MS) ||
          !ShooterRouteClear(now) || TroughUfoBusy() || MunchiesOwnsGameLoop();
 }
@@ -6593,6 +6694,10 @@ void HurryUp()
 /////////////////////////////////////////////////
 /////////////////////////////////////////////////
 void Tilt() {
+    // No physical round to collect during summary or before an opening
+    // serve. Keep the existing warning reset at the round boundary.
+    if (!MayhemOwnsGameLifecycle() &&
+        (summaryWaitActive || (firstplay && troughDelivery == TROUGH_IDLE))) return;
     const unsigned long now = millis();
     const boolean contactClosed = (SimDigitalRead(PIN_A12) == LOW);
 
