@@ -60,6 +60,22 @@ int main() {
  assert(BIS==5&&pendingBallSaves==2);
  scanFor(700);assert(pendingBallSaves==2);
 
+ // Cabinet Dec 14: a real serve and launch, but every opto stays occupied.
+ // The unchanged stock cannot count as a return or earn a replacement.
+ reset(5);firstplay=true;ballDrainArmed=false;Ballhandler();
+ for(int i=0;i<650;i++){
+  updatePlant();mask(0x1F);UpdateBallTrough();Ballhandler();clockNow+=10;
+ }
+ assert(feedCommands==1&&launchCommands==1&&physical[R]==4&&physical[P]==1);
+ assert(troughLaneArrivalSeen&&!troughDepartureSeen&&troughFaultCode==TROUGH_RECHECK_CODE);
+ assert(!BallSavesPending()&&nextMessages==0&&endMessages==0);
+ // A valid lower count reconciles that same serve without another pulse.
+ mask(0x0F);scanFor(510);Ballhandler();
+ assert(BIS==4&&TroughTrustedPhysicalMatch()&&troughFaultCode==0&&feedCommands==1);
+ // A subsequent real return can still earn and use the normal ball save.
+ move(P,R);runFor(2500);
+ assert(feedCommands==2&&physical[P]==1&&pendingBallSaves==0);
+
  // The old A4 ADC value 57 can impersonate a return at the old threshold.
  // Two subsequent empty positions after a pulse then contradict that feed.
  reset(4,1);for(int i=0;i<5;i++)analogThreshold[i]=100;

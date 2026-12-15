@@ -1562,6 +1562,14 @@ void RecoverLatchedTrough(unsigned long now) {
   troughSafetyLastReportAt = now;
 }
 
+boolean TroughFeedSourceSeen() {
+  // A lane arrival with the rack still reading full cannot prove a return.
+  // Require a witnessed drop before accepting a full-to-full delivery.
+  return troughDepartureSeen || troughSoleDaveBall ||
+         (troughStockBefore == TROUGH_BALL_COUNT && troughObservedValid &&
+          troughObservedCount < TROUGH_BALL_COUNT);
+}
+
 void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
   if (troughSafetyFaultLatched) {
     RecoverLatchedTrough(now);
@@ -1585,8 +1593,7 @@ void ReconcileTrustedTrough(uint8_t observed, unsigned long now) {
     // The intermediate one-ball drop can witness departure even if the
     // settled stock has since risen. From a full rack (or a sole DAVE ball in
     // the return chute) no other ball can explain a fresh lane arrival.
-    const boolean sourceSeen = troughDepartureSeen ||
-                               troughStockBefore == TROUGH_BALL_COUNT || troughSoleDaveBall;
+    const boolean sourceSeen = TroughFeedSourceSeen();
     const boolean deliveryConfirmed = troughLaneArrivalSeen && sourceSeen &&
                                       observed + 1 >= troughStockBefore;
     // Five accounted-for balls allow resync even when the original delivery
@@ -1662,8 +1669,7 @@ void UpdateBallTrough() {
   if (troughDelivery == TROUGH_IN_TRANSIT) {
     // When both witnesses are available the optical window can finish
     // independently. Until reconciliation the route and the request stay locked.
-    const boolean sourceSeen = troughDepartureSeen ||
-                               troughStockBefore == TROUGH_BALL_COUNT || troughSoleDaveBall;
+    const boolean sourceSeen = TroughFeedSourceSeen();
     const unsigned long limit = TROUGH_ARRIVAL_TIMEOUT_MS + (troughLaneArrivalSeen
         ? TROUGH_SETTLE_MS : SHOOTER_SWITCH_DEBOUNCE_MS + TROUGH_MAX_SAMPLE_GAP_MS);
     if ((!troughLaneArrivalSeen || !sourceSeen) && now - troughFeedStartedAt > limit) {

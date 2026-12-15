@@ -21,7 +21,7 @@ NAMES = [
     'TroughUfoBusy', 'SetTroughFault', 'ClearTroughFault', 'SendTroughSafetyState',
     'LatchTroughSafetyFault', 'BeginTroughRecheck', 'ServiceTroughSafety', 'TroughFullAndClear',
     'RecoverTroughAfterService', 'ServiceAbortUpdate', 'TroughTrustedPhysicalMatch',
-    'RecoverLatchedTrough', 'ReconcileTrustedTrough',
+    'RecoverLatchedTrough', 'TroughFeedSourceSeen', 'ReconcileTrustedTrough',
     'UpdateBallTrough', 'NoteTroughSampleGap', 'BallTroughCollected',
     'BeginTroughFeedFor', 'BallDrainTemporarilyBlocked', 'ObserveDaveOutlane',
     'Ballhandler', 'Ballsave', 'Multiball', 'Tilt', 'StartBallSave',
